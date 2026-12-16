@@ -1,2 +1,71 @@
-# pi-node-network-test
-Pi节点VPS线路测试：三网精品判读与在线率预估
+# Pi节点VPS线路测试：三网精品判读与在线率预估
+
+判断一台 VPS 到底适不适合你家宽带。双向实测，不看商家宣传、不看 ping。
+全程免安装：每端只粘一条命令，中文向导一步步来，测完自动清理、不留软件/进程/自启。
+
+## 怎么用（两个动作）
+
+### 1. VPS 端（Ubuntu/Debian）
+
+SSH 登录 VPS，粘贴运行：
+
+```bash
+bash <(curl -fsSL https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@main/vps-test-server.sh)
+```
+
+iperf3 原本有就直接用；没有就临时 apt 安装，测完自动卸载。
+按提示可顺带测回程路由命中率（按你家运营商数对应精品段）。
+VPS 有防火墙/安全组的话，先放行 TCP+UDP 15201。
+
+测完清理：把上面同一条命令再运行一次，末尾加 `stop`：
+
+```bash
+bash <(curl -fsSL https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@main/vps-test-server.sh) stop
+```
+
+测试端口对公网开放、无口令，脚本设了 30 分钟自动停，但测完请立即 stop，别开着过夜被人蹭带宽。
+
+### 2. 家里端（Windows）
+
+打开 PowerShell，粘贴运行：
+
+```powershell
+[Net.ServicePointManager]::SecurityProtocol='Tls12'; $f="$env:TEMP\home-test.ps1"; iwr -UseBasicParsing https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@main/home-test.ps1 -OutFile $f; powershell -ExecutionPolicy Bypass -File $f
+```
+
+iperf3 绿色版自动下载到临时目录、测完自动删除，不用自备、不用安装。
+按中文提示输入 VPS IP，一步步自动测完出结论。测之前先关代理/VPN，否则运营商/地区识别会错。
+
+> 上面用的是 jsDelivr CDN，国内一般能打开。若下载失败，把链接里的
+> `cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@main`
+> 换成 `raw.githubusercontent.com/xiaohu911/pi-node-network-test/main` 再试。
+
+## 测什么
+
+- **运营商/地区分类**：自动识别家里是联通/电信/移动及省市（识别不了向导里选/填）。
+  精品段标准按运营商分开判：联通看 9929 `218.105.*`、电信看 CN2 `59.43.*`、移动看 CMIN2 `223.120.*`；
+  路上见到别家精品段不算数。结论只对同地区、同运营商有参考。
+- **无公网检测**：路由器 WAN IP 与出口 IP 对比 + CGNAT 段（100.64/10）判断。
+  无公网（大内网）不影响出站测试结论，但入站端口映射做不了，节点需靠中转隧道。
+- 去程路由精品段识别（按上面运营商标准）
+- 回程 5 次 traceroute 精品命中率（混合池按流抽签，测一次会误判）
+- UDP 双向真丢包（5Mbps × 10 秒/向）
+- TCP 双向重传率（限速 10Mbps × 10 秒/向）
+- ping 只作参考，不作判据
+
+## 判读
+
+评分 /9：去程精品 2 分、回程命中 2 分、UDP 丢包 3 分、TCP 重传 2 分。
+≥7 适合，4–6 勉强，<4 不适合。白天结果必须晚高峰（19:00–23:00）复测。
+
+报告带**昨日在线率预估**（经验模型，非保证）：干净日基础扣约 21–24 分钟、天花板约 98.3–98.5，
+再按 UDP 丢包/TCP 重传/精品命中扣减，实际以官方结算为准。
+温馨提示写死在报告里：分时段测试、晚高峰必测，白天结果不能代替晚高峰。
+
+## 已知局限
+
+- 精品段识别靠特征 IP 段，商家路由多变，识别不到不等于一定没有，以 UDP/TCP 实测为准。
+- 运营商/地区自动识别走出口 IP 查询（ip-api.com），开代理/VPN 时会识别错，脚本会提醒关代理或手动填。
+- 无公网判断需要用户看一眼路由器 WAN IP 填入；拿不到时脚本给手动判断方法。
+- TCP 下行重传率由客户端 JSON 近似推算。
+- 单次测试是快照；线路按时段波动，晚高峰复测不可省。

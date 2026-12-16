@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# VPS 适家宽测试 - VPS 端（Ubuntu / Debian 通用，免安装残留）
+# 用法：见 README 一行命令；测完同一命令末尾加 stop 清理
+# 免安装说明：iperf3 原本就有就直接用、stop 不动它；原本没有、由本脚本 apt 装的，
+#             stop 时自动 apt remove 卸载，不留软件、不留进程、不留自启。
+set -u
+PORT="${PORT:-15201}"
+PIDFILE="/tmp/vps-line-test-iperf3.pid"
+MARKER="/tmp/vps-line-test-installed-by-script"
+TR_MARKER="/tmp/vps-line-test-traceroute-by-script"
+LOG="/tmp/vps-line-test-iperf3.log"
+
+sudo_cmd() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi; }
+
+stop_server() {
+  if [ -f "$PIDFILE" ]; then
+    kill "$(cat "$PIDFILE")" 2>/dev/null
+    sleep 1
+    pkill -f "iperf3 -s -p $PORT" 2>/dev/null
+    echo "已停止测试服务。"
+    rm -f "$PIDFILE"
+  else
+    pkill -f "iperf3 -s -p $PORT" 2>/dev/null && echo "已停止测试服务。" || echo "没有正在运行的测试服务。"
+  fi
+  if [ -f "$MARKER" ]; then
+    echo "iperf3 是本脚本临时安装的，正在自动卸载..."
+    sudo_cmd apt-get remove -y -qq iperf3 >/dev/null 2>&1 && echo "已卸载 iperf3。" || echo "卸载失败，可手动执行：apt remove iperf3"
+    rm -f "$MARKER"
+  else
+    echo "iperf3 原本就有，保留不动。"
+  fi
+  if [ -f "$TR_MARKER" ]; then
+    sudo_cmd apt-get remove -y -qq traceroute >/dev/null 2>&1 && echo "已卸载临时安装的 traceroute。"
+    rm -f "$TR_MARKER"
+  fi
+  rm -f "$LOG"
+  echo "清理完成，不留进程、不留自启、不留临时文件。"
+}
+
+if [ "${1:-}" = "stop" ]; then stop_server; exit 0; fi
+
+echo "==============================================="
+echo " VPS 适家宽测试 - 第 1 步（VPS 端，Ubuntu/Debian 通用）"
+echo " 本脚本将做："
+echo "  1. 检查 iperf3：有就直接用；没有就临时 apt 安装，"
+echo "     测完 stop 时自动卸载（免安装残留）"
+echo "  2. 在端口 $PORT 启动临时测试服务（不设开机自启）"
+echo "  3. 可选：测回程路由（VPS -> 你家宽带）命中率"
+echo " 测完请把启动命令再运行一次、末尾加 stop 清理"
+echo "==============================================="
+
+if ! command -v iperf3 >/dev/null 2>&1; then
+  echo "未找到 iperf3，正在临时安装（需要 root 或 sudo，测完自动卸载）..."
+  if sudo_cmd apt-get update -qq && sudo_cmd apt-get install -y -qq iperf3; then
+    touch "$MARKER"
+  else
+    echo "安装失败：请确认系统是 Ubuntu/Debian 且网络正常后重试。"
+    exit 1
+  fi
+fi
+echo "iperf3 就绪：$(iperf3 --version | head -1)"
+
+if ss -lnt 2>/dev/null | grep -q ":$PORT "; then
+  echo "端口 $PORT 已被占用。换个端口重试：PORT=15202 bash vps-test-server.sh"
+  exit 1
+fi
+
+# 测试端口对公网开放、无口令，30 分钟自动停，防止忘了关被人蹭带宽
+if command -v timeout >/dev/null 2>&1; then
+  nohup timeout 1800 iperf3 -s -p "$PORT" >"$LOG" 2>&1 &
+else
+  nohup iperf3 -s -p "$PORT" >"$LOG" 2>&1 &
+fi
+echo $! > "$PIDFILE"
+sleep 1
+if kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+  echo "测试服务已启动，端口 $PORT（30 分钟后自动停；测完请立即 stop，别开着过夜）。"
+else
+  echo "启动失败，看日志：cat $LOG"
+  exit 1
+fi
+
+VPS_IP="$(curl -s -m 5 https://api.ipify.org || hostname -I | awk '{print $1}')"
+echo ""
+echo ">>> 现在去家里电脑打开 PowerShell，运行家里端脚本，"
+echo ">>> 提示输入 VPS IP 时填：$VPS_IP   端口填：$PORT"
+echo ">>> 如果 VPS 有防火墙/安全组，请先放行 TCP+UDP $PORT。"
+echo ""
+
+# 回程路由：可选交互（按家里运营商数对应精品段）
+read -r -p "测回程路由吗？输入你家宽带公网 IP（不知道就直接回车跳过）: " HOME_IP
+if [ -n "${HOME_IP:-}" ]; then
+  read -r -p "你家宽带是哪家？1=联通 2=电信 3=移动（直接回车=三家都数）: " ISP_SEL
+  case "${ISP_SEL:-}" in
+    1) PAT='(^| )218\.105\.'; NAME="联通 9929" ;;
+    2) PAT='(^| )59\.43\.';   NAME="电信 CN2" ;;
+    3) PAT='(^| )223\.120\.'; NAME="移动 CMIN2" ;;
+    *) PAT='(^| )218\.105\.|(^| )59\.43\.|(^| )223\.120\.'; NAME="精品段（9929/CN2/CMIN2）" ;;
+  esac
+  # 精简镜像常没装 traceroute：没有就临时装（stop 自动卸载），装不上就明说未测，绝不报 0/5 误判
+  if ! command -v traceroute >/dev/null 2>&1 && ! command -v tracepath >/dev/null 2>&1; then
+    echo "系统没装路由追踪工具，正在临时安装 traceroute（测完 stop 自动卸载）..."
+    if sudo_cmd apt-get update -qq && sudo_cmd apt-get install -y -qq traceroute; then
+      touch "$TR_MARKER"
+    fi
+  fi
+  if ! command -v traceroute >/dev/null 2>&1 && ! command -v tracepath >/dev/null 2>&1; then
+    echo "回程路由：未测（traceroute 装不上）。家里端问命中数时直接回车跳过，别填 0。"
+  else
+    echo "正在从 VPS 向 $HOME_IP 做 5 次路由追踪（数 $NAME 命中）..."
+    HITS=0
+    for i in 1 2 3 4 5; do
+      OUT="$(traceroute -n -w 2 -q 1 -m 20 "$HOME_IP" 2>/dev/null || tracepath -n -m 20 "$HOME_IP" 2>/dev/null)"
+      if echo "$OUT" | grep -Eq "$PAT"; then
+        HITS=$((HITS+1)); echo "  第 $i 次：命中 $NAME"
+      else
+        echo "  第 $i 次：未命中 $NAME"
+      fi
+    done
+    echo "回程 $NAME 命中：$HITS/5"
+    echo "（把这个数字填到家里端脚本的提示里）"
+  fi
+fi
+echo "VPS 端就绪，等家里端测完后把启动命令再运行一次、末尾加 stop 清理（临时装的会自动卸载）。"
