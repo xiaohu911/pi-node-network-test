@@ -1,4 +1,4 @@
-﻿# VPS 适家宽测试 - 家里端（Windows PowerShell，免安装）
+﻿# VPS 适家宽测试 - 本地端（Windows PowerShell，免安装）
 # 用法：打开 PowerShell，粘贴运行本脚本，按中文提示一步步来。
 # 免安装：iperf3 绿色版自动下载到临时目录，测完自动删除；不改设置、不装自启。
 param(
@@ -23,7 +23,7 @@ function Cleanup {
 }
 
 Say "==============================================="
-Say " VPS 适家宽测试 - 家里端（免安装）"
+Say " VPS 适家宽测试 - 本地端（免安装）"
 Say " 本脚本将做（全程只读测试，不改任何设置）："
 Say "  0. 识别你家运营商/地区，检测有没有公网 IP"
 Say "  1. ping 参考延迟（只参考，不作判据）"
@@ -135,7 +135,7 @@ if ($ping) {
 }
 
 # 2. 去程路由（按运营商判精品段）
-Step 2 "去程路由（家里 -> VPS，按 $Isp 标准判 $premiumName）"
+Step 2 "去程路由（本地 -> VPS，按 $Isp 标准判 $premiumName）"
 Say "正在追踪路由，约 30 秒..."
 $trace = tracert -d -w 1500 -h 20 $VpsIp 2>$null | Out-String
 $premium = ($trace -match $premiumPat)
@@ -155,9 +155,9 @@ function Run-Iperf($argsList) {
 
 # 3. UDP 双向
 Step 3 "UDP 双向真丢包（5Mbps，每向 10 秒）"
-Say "测上行（家里 -> VPS）..."
+Say "测上行（本地 -> VPS）..."
 $udpUp = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-t", "10")
-Say "测下行（VPS -> 家里）..."
+Say "测下行（VPS -> 本地）..."
 $udpDown = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-t", "10", "-R")
 $udpUpLoss = $null; $udpDownLoss = $null
 if ($udpUp) { $udpUpLoss = [math]::Round($udpUp.end.sum.lost_percent, 2); Say "UDP 上行丢包：$udpUpLoss%" }
@@ -247,7 +247,7 @@ if ($incomplete) {
     Say "  经验模型预估、非保证，实际以官方结算为准）"
 }
 Say " 本结论只对同地区、同运营商（$Region $Isp）有参考，换地区/换运营商要重测。"
-Say " 温馨提示：请分时段测试，晚高峰（19:00-23:00）必测；"
+Say " 请分时段测试，晚高峰（19:00-23:00）必测；"
 Say "  白天结果不能代替晚高峰，晚高峰过关才算真过关。"
 if (-not $evening) { Say " 注意：这是白天结果，晚高峰（19:00-23:00）必须复测，两次都过才算适合。" }
 else { Say " 这是晚高峰时段结果，参考价值最高。" }
