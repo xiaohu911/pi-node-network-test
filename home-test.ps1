@@ -199,15 +199,15 @@ if ($ReturnHits -ge 0) {
 } else { $reasons += "回程未测（VPS 端脚本里可测）" }
 $worstUdp = @($udpUpLoss, $udpDownLoss) | Where-Object { $null -ne $_ } | Measure-Object -Maximum | Select-Object -ExpandProperty Maximum
 if ($null -ne $worstUdp) {
-    if ($worstUdp -le 1) { $score += 3; $reasons += "UDP 双向丢包 ≤1%（最差 $worstUdp%）" }
-    elseif ($worstUdp -le 5) { $score += 1; $reasons += "UDP 最差丢包 $worstUdp%，偏高" }
-    else { $reasons += "UDP 最差丢包 $worstUdp%，太高" }
+    if ($worstUdp -le 1) { $score += 3; $reasons += "UDP 双向丢包均 ≤1%（实测上行$udpUpLoss% 下行$udpDownLoss%）" }
+    elseif ($worstUdp -le 5) { $score += 1; $reasons += "UDP 丢包偏高（实测上行$udpUpLoss% 下行$udpDownLoss%）" }
+    else { $reasons += "UDP 丢包太高（实测上行$udpUpLoss% 下行$udpDownLoss%）" }
 }
 $worstTcp = @($tcpUpRe, $tcpDownRe) | Where-Object { $null -ne $_ } | Measure-Object -Maximum | Select-Object -ExpandProperty Maximum
 if ($null -ne $worstTcp) {
-    if ($worstTcp -le 1) { $score += 2; $reasons += "TCP 重传率 ≤1%（最差 $worstTcp%）" }
-    elseif ($worstTcp -le 5) { $score += 1; $reasons += "TCP 最差重传 $worstTcp%，偏高" }
-    else { $reasons += "TCP 最差重传 $worstTcp%，太高" }
+    if ($worstTcp -le 1) { $score += 2; $reasons += "TCP 双向重传率均 ≤1%（实测上行$tcpUpRe% 下行$tcpDownRe%）" }
+    elseif ($worstTcp -le 5) { $score += 1; $reasons += "TCP 重传偏高（实测上行$tcpUpRe% 下行$tcpDownRe%）" }
+    else { $reasons += "TCP 重传太高（实测上行$tcpUpRe% 下行$tcpDownRe%）" }
 }
 $hour = (Get-Date).Hour
 $evening = ($hour -ge 19 -and $hour -le 23)
