@@ -68,8 +68,21 @@ ensure_iperf3() {
 
 start_server() {
   if ss -lnt 2>/dev/null | grep -q ":$PORT "; then
-    echo "端口 $PORT 已被占用。换个端口重试：PORT=15202 后重跑本脚本"
-    exit 1
+    # 占用者是 iperf3（上次测试服务没停）：自动停旧启新，小白不用手动处理
+    if pgrep -f "iperf3 -s -p $PORT" >/dev/null 2>&1; then
+      echo "检测到上次测试服务未停，已自动重启。"
+      pkill -f "iperf3 -s -p $PORT" 2>/dev/null
+      # 等端口真正释放（最多约 5 秒）
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        ss -lnt 2>/dev/null | grep -q ":$PORT " || break
+        sleep 0.5
+      done
+      rm -f "$PIDFILE"
+    else
+      echo "端口 $PORT 被其他程序占用，本脚本无法自动处理。"
+      echo "请先停掉占用该端口的程序后重跑本脚本，或联系懂行的人帮忙。"
+      exit 1
+    fi
   fi
   # 测试端口对公网开放、无口令，30 分钟自动停，防止忘了关被人蹭带宽
   if command -v timeout >/dev/null 2>&1; then
