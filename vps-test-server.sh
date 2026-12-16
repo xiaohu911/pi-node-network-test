@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# VPS 适家宽测试 - VPS 端（Ubuntu / Debian 通用，免安装残留）
+# Pi节点VPS线路测试 - VPS 端（Ubuntu / Debian 通用，免安装残留）
 # 用法：见 README 一行命令；启动后进入中文菜单，测完在菜单里选停用/清理，
 #       不用再复制带 stop 的命令（stop 参数仍兼容）。
 # 免安装说明：iperf3 原本就有就直接用；原本没有、由本脚本 apt 装的，
@@ -129,7 +129,7 @@ test_return() {
 }
 
 echo "==============================================="
-echo " VPS 适家宽测试 - 第 1 步（VPS 端，Ubuntu/Debian 通用）"
+echo " Pi节点VPS线路测试 - 第 1 步（VPS 端，Ubuntu/Debian 通用）"
 echo " 本脚本将做："
 echo "  1. 检查 iperf3：有就直接用；没有就临时 apt 安装"
 echo "  2. 在端口 $PORT 启动临时测试服务（不设开机自启，30 分钟自动停）"
