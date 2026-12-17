@@ -159,6 +159,10 @@ echo ">>> 提示输入 VPS IP 时填：$VPS_IP   端口填：$PORT"
 echo ">>> 如果 VPS 有防火墙/安全组，请先放行 TCP+UDP $PORT。"
 echo ""
 
+# 还在菜单里就关窗口/Ctrl+C：连测试服务一起停，端口随窗口关闭。
+# 选 4 是明确要求保持运行，脚本正常退出、不触发这里，服务继续跑满 30 分钟。
+trap 'echo ""; stop_service; exit 0' HUP INT TERM
+
 while true; do
   echo "-----------------------------------------------"
   echo " 当前状态：测试服务端口 $PORT 运行中（30 分钟自动停）"
@@ -168,7 +172,12 @@ while true; do
   echo "  2) 停用脚本保留测试工具（只停服务，不卸载）"
   echo "  3) 重新测试（重跑回程路由命中）"
   echo "  4) 退出菜单保持服务运行（30 分钟自动停，测完记得回来停）"
-  read -r -p "输入数字后回车: " CHOICE
+  if ! read -r -p "输入数字后回车: " CHOICE; then
+    echo ""
+    echo "窗口已关闭，正在停测试服务..."
+    stop_service
+    break
+  fi
   case "${CHOICE:-}" in
     1) cleanup_all; break ;;
     2) stop_keep_tools; break ;;
