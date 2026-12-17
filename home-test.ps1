@@ -232,20 +232,6 @@ if ($publicVerdict -match "无公网") {
     Say "  无公网不影响本次出站测试结论；但入站端口映射做不了，"
     Say "  节点对外服务需靠中转隧道（如 frp），不能直连家宽端口。"
 }
-# 昨日在线率预估（经验模型，非保证，官方未公布采样机制）
-$deduct = 22.5
-if (-not $premium) { $deduct += 4 }
-if ($ReturnHits -ge 3) { } elseif ($ReturnHits -ge 1) { $deduct += 3 } elseif ($ReturnHits -eq 0) { $deduct += 6 } else { $deduct += 3 }
-if ($null -ne $worstUdp) { $deduct += [math]::Min(15, $worstUdp * 2) }
-if ($null -ne $worstTcp) { $deduct += [math]::Min(8, $worstTcp * 1) }
-$est = [math]::Round(100 - $deduct / 14.4, 2)
-$estLo = [math]::Round($est - 0.15, 2); $estHi = [math]::Round($est + 0.15, 2)
-if ($incomplete) {
-    Say " 昨日在线率预估：未测完，不预估（测全了才有数）"
-} else {
-    Say " 昨日在线率预估：约 $estLo - $estHi（经验模型预估，非保证；"
-    Say "  经验模型预估、非保证，实际以官方结算为准）"
-}
 Say " 本结论只对同地区、同运营商（$Region $Isp）有参考，换地区/换运营商要重测。"
 Say " 请分时段测试，晚高峰（19:00-23:00）必测；"
 Say "  白天结果不能代替晚高峰，晚高峰过关才算真过关。"
@@ -256,7 +242,13 @@ if ($incomplete) { Say "  放行 VPS 防火墙/安全组 TCP+UDP $Port 后重测
 elseif ($verdict -eq "适合") { Say "  线路可用。先月付跑几天看晚高峰稳定性，别一上来年付。" }
 elseif ($verdict -eq "勉强") { Say "  能用但有短板。晚高峰复测一次，再决定；优先换同商家其他区/其他 IP 段抽签。" }
 else { Say "  不建议用这台跑节点。换区、换 IP 段或换商家，重新测。" }
-Say " 测完记得在 VPS 上把启动命令再运行一次、末尾加 stop（临时装的会自动卸载）"
+Say " 测完回到 VPS 端菜单选 1 停用并删除（临时装的会自动卸载），不用再复制命令。"
+if (-not $incomplete) {
+    Say " 愿意的话把下面三行贴回群里，第二天补上真实值就行（帮大家对照评分）："
+    Say "  地区运营商：$Region $Isp"
+    Say "  脚本评分：$verdict $score/9"
+    Say "  第二天真实在线率："
+}
 Say "==============================================="
 } finally {
     Cleanup
