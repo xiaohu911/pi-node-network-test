@@ -16,6 +16,7 @@ $script:RouteAdded = $false
 $script:RouteVpsIp = ""
 $script:RouteGateway = ""
 $script:ExitRouteIps = @()
+$script:ExitRouteGateway = ""
 
 function Say($t) { Write-Host $t }
 function GoodColor($v,$g,$y) { if ($null -eq $v) { "Gray" } elseif ($v -ge $g) { "Green" } elseif ($v -ge $y) { "Yellow" } else { "Red" } }
@@ -24,9 +25,10 @@ function SaySeg($segs) { foreach ($seg in $segs) { Write-Host $seg[0] -Foregroun
 function Step($n, $t) { Write-Host "[$n] $t" -ForegroundColor Cyan }
 function Cleanup([bool]$RemoveTool = $false) {
     foreach ($ip in @($script:ExitRouteIps)) {
-        if ($ip) { route delete $ip 2>$null | Out-Null }
+        if ($ip -and $script:ExitRouteGateway) { route delete $ip mask 255.255.255.255 $script:ExitRouteGateway 2>$null | Out-Null }
+        elseif ($ip) { route delete $ip 2>$null | Out-Null }
     }
-    $script:ExitRouteIps = @()
+    $script:ExitRouteIps = @(); $script:ExitRouteGateway = ""
     if ($script:RouteAdded -and $script:RouteVpsIp) {
         route delete $script:RouteVpsIp 2>$null | Out-Null
         $script:RouteAdded = $false
@@ -89,29 +91,65 @@ try {
     }
 } catch { }
 
+# 先连一下触发 VPS 端自动测回程，紧接着填回程命中数，之后全自动
+try {
+    $tcp = New-Object System.Net.Sockets.TcpClient
+    $iar = $tcp.BeginConnect($VpsIp, $Port, $null, $null)
+    if (-not $iar.AsyncWaitHandle.WaitOne(3000) -or -not $tcp.Connected) { throw "timeout" }
+    $tcp.Close()
+} catch {
+    Say "连不上 VPS 测试端口 $Port：先在 VPS 上运行 VPS 端脚本，再回来测。"
+    Cleanup; exit 1
+}
+if ($ReturnHits -lt 0) {
+    $rh = Read-Host "回程命中数（VPS端窗口看，0-5）"
+    if ($rh -match "^[0-5]$") { $ReturnHits = [int]$rh }
+}
+
 # ---------- 第 0 步：运营商/地区/公网检测 ----------
 Step 1 "自动识别运营商与地区（约30秒）"
 $exitIp = $null; $detectedIsp = ""; $detectedRegion = ""; $exitReliable = $false
+function Get-PhysicalGateway {
+    try {
+        $cfgs = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq "Up" -and $_.InterfaceAlias -notmatch "TAP|OpenVPN|WireGuard|Wintun|TUN|sing|mihomo|clash|v2ray|Tailscale|Meta|Virtual|Hyper-V|Loopback" }
+        foreach ($c in $cfgs) { $gw = $c.IPv4DefaultGateway.NextHop; if ($gw) { return $gw } }
+    } catch { }
+    return $null
+}
 try {
-    if ($script:RouteAdded -and $script:RouteGateway) {
+    # 查询出口前临时给查询地址加静态直连，绕开 OV/代理；查完立刻删。
+    # 非管理员或加不了就回退普通查询，识别不到地区只显示运营商。
+    $exitGateway = $script:RouteGateway
+    if (-not $exitGateway) { $exitGateway = Get-PhysicalGateway }
+    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $dnsIps = @()
+    if ($isAdmin -and $exitGateway) {
         try {
             $dnsIps = [System.Net.Dns]::GetHostAddresses("ip-api.com") | Where-Object { $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork } | ForEach-Object { $_.IPAddressToString } | Select-Object -Unique
             foreach ($ip in @($dnsIps)) {
                 if (-not $ip -or $ip -eq $VpsIp) { continue }
-                # Only add if no identical /32 host route already exists; delete only routes we added.
-                $existingRoute = Get-NetRoute -DestinationPrefix "$ip/32" -ErrorAction SilentlyContinue | Select-Object -First 1
-                if ($existingRoute) { continue }
-                route add $ip mask 255.255.255.255 $script:RouteGateway 2>$null | Out-Null
-                if ($LASTEXITCODE -eq 0) { $script:ExitRouteIps += $ip }
+                $existing = @(Get-NetRoute -DestinationPrefix "$ip/32" -ErrorAction SilentlyContinue)
+                if ($existing | Where-Object { $_.NextHop -eq $exitGateway }) { continue }
+                route add $ip mask 255.255.255.255 $exitGateway metric 1 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) { $script:ExitRouteIps += $ip; $script:ExitRouteGateway = $exitGateway }
             }
         } catch { }
     }
     try {
         $info = $null
-        try {
-            $raw = & curl.exe -s --noproxy "*" --max-time 8 "http://ip-api.com/json/?lang=zh-CN" 2>$null | Out-String
-            if ($raw) { $info = $raw | ConvertFrom-Json }
-        } catch { }
+        # 固定用已加直连的查询 IP，避免 curl 重新解析到没加路由的地址又走代理。
+        foreach ($ip in @($dnsIps)) {
+            try {
+                $raw = & curl.exe -s --noproxy "*" --resolve "ip-api.com:80:$ip" --max-time 8 "http://ip-api.com/json/?lang=zh-CN" 2>$null | Out-String
+                if ($raw) { $cand = $raw | ConvertFrom-Json; if ($cand.status -eq "success") { $info = $cand; if ($cand.countryCode -eq "CN") { break } } }
+            } catch { }
+        }
+        if (-not $info -or $info.countryCode -ne "CN") {
+            try {
+                $raw = & curl.exe -s --noproxy "*" --max-time 8 "http://ip-api.com/json/?lang=zh-CN" 2>$null | Out-String
+                if ($raw) { $cand = $raw | ConvertFrom-Json; if ($cand.status -eq "success" -and $cand.countryCode -eq "CN") { $info = $cand } elseif (-not $info -and $cand.status -eq "success") { $info = $cand } }
+            } catch { }
+        }
         if (-not $info) { $info = Invoke-RestMethod -Uri "http://ip-api.com/json/?lang=zh-CN" -TimeoutSec 8 }
         if ($info.status -eq "success") {
             $exitIp = $info.query
@@ -125,9 +163,10 @@ try {
         }
     } finally {
         foreach ($ip in @($script:ExitRouteIps)) {
-            if ($ip) { route delete $ip 2>$null | Out-Null }
+            if ($ip -and $script:ExitRouteGateway) { route delete $ip mask 255.255.255.255 $script:ExitRouteGateway 2>$null | Out-Null }
+            elseif ($ip) { route delete $ip 2>$null | Out-Null }
         }
-        $script:ExitRouteIps = @()
+        $script:ExitRouteIps = @(); $script:ExitRouteGateway = ""
     }
 } catch { }
 
@@ -162,17 +201,6 @@ $premiumFull = switch ($Isp) { "电信" {"中国电信 CN2"} "联通" {"中国�
 $premium = ($script:TraceOut -match $premiumPat)
 $ispShow = if ($script:DetectedCity) { "$($script:DetectedCity)$Isp" } else { $Isp }
 SaySeg @(@("  运营商 ","White"),@($ispShow,"Green"),@("                路由去程  ","White"),@($premiumFull,$(if ($premium) {"Green"} else {"Red"})))
-
-# 连不上 VPS 才提示先开 VPS 端
-try {
-    $tcp = New-Object System.Net.Sockets.TcpClient
-    $iar = $tcp.BeginConnect($VpsIp, $Port, $null, $null)
-    if (-not $iar.AsyncWaitHandle.WaitOne(3000) -or -not $tcp.Connected) { throw "timeout" }
-    $tcp.Close()
-} catch {
-    Say "连不上 VPS 测试端口 $Port：先在 VPS 上运行 VPS 端脚本，再回来测。"
-    Cleanup; exit 1
-}
 
 # ---------- 免安装：自动下载 iperf3 绿色版到临时目录 ----------
 $Iperf3 = $null
@@ -263,13 +291,7 @@ if ($null -eq $tcpUpRe -and $tcpUp -and $tcpUp.end.sum_sent.bytes -gt 0) {
     $tcpUpRe = [math]::Round(100 * $script:TcpUpRetransDelta / $estPkts, 2)
 }
 $tcpUpMbps = TcpMbps $tcpUp; $tcpDownMbps = TcpMbps $tcpDown
-SaySeg @(@("  UDP丢包 上行","White"),@("$udpUpLoss%",(BadColor $udpUpLoss 1 5)),@(" 下行","White"),@("$udpDownLoss%",(BadColor $udpDownLoss 1 5)),@(" · TCP 上行","White"),@("$tcpUpMbps",(GoodColor $tcpUpMbps 8 5)),@(" 下行","White"),@("$tcpDownMbps Mbps",(GoodColor $tcpDownMbps 8 5)),@("，重传约UDP ","White"),@("$tcpUpRe%",(BadColor $tcpUpRe 1 5)),@("/TCP ","White"),@("$tcpDownRe%",(BadColor $tcpDownRe 1 5)))
-
-# 回程命中：未传参则向导里问
-if ($ReturnHits -lt 0) {
-    $rh = Read-Host "回程命中数（VPS端窗口看，0-5）"
-    if ($rh -match "^[0-5]$") { $ReturnHits = [int]$rh }
-}
+SaySeg @(@("  UDP丢包 上行","White"),@("$udpUpLoss%",(BadColor $udpUpLoss 1 5)),@(" 下行","White"),@("$udpDownLoss%",(BadColor $udpDownLoss 1 5)),@(" · TCP 上行","White"),@("$tcpUpMbps Mbps",(GoodColor $tcpUpMbps 8 5)),@(" 下行","White"),@("$tcpDownMbps Mbps",(GoodColor $tcpDownMbps 8 5)),@("，重传约UDP ","White"),@("$tcpUpRe%",(BadColor $tcpUpRe 1 5)),@("/TCP ","White"),@("$tcpDownRe%",(BadColor $tcpDownRe 1 5)))
 
 # 结论
 Say ""
