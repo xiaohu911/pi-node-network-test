@@ -10,34 +10,33 @@
 Linux（Ubuntu/Debian）：SSH 登录 VPS，粘贴运行：
 
 ```bash
-bash <(curl -fsSL https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@de4b178b2cdd9ba52cef4e52d98b38c263315e7c/vps-test-server.sh)
+bash <(curl -fsSL https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@d1374e95f95623351652b85e98d5acdb046943f5/vps-test-server.sh)
 ```
 
 Windows：远程桌面登录 VPS，右键 PowerShell 选以管理员身份运行，粘贴运行：
 
 ```powershell
-curl.exe -o vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@de4b178b2cdd9ba52cef4e52d98b38c263315e7c/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File .\vps-test-server.ps1
+curl.exe -o vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@d1374e95f95623351652b85e98d5acdb046943f5/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File .\vps-test-server.ps1
 ```
 
 iperf3 原本有就直接用；没有就临时安装/下载，测完自动卸载/删除。
-按提示可顺带测回程路由命中率（按你家运营商数对应精品段）。
-VPS 系统防火墙由脚本自动临时放行 TCP+UDP 15201，测完停用时自动恢复；阿里云/腾讯云等云厂商安全组在机器外面脚本够不着，若有安全组请在控制台放行 TCP+UDP 15201。
+VPS 系统防火墙由脚本自动临时放行 TCP+UDP 15201，测完自动恢复；阿里云/腾讯云等云厂商安全组在机器外面脚本够不着，若有安全组请在控制台放行 TCP+UDP 15201。
 
-脚本启动后进入中文菜单，测完直接在菜单里选，不用再复制命令：
+不用选菜单，脚本按顺序向导走：
 
-- `1` 停用并删除脚本及测试工具（停服务，临时装的 iperf3/traceroute 一并卸载）
-- `2` 停用脚本保留测试工具（只停服务，不卸载）
-- `3` 重新测试（重跑回程路由命中）
-- `4` 退出菜单保持服务运行（30 分钟自动停）
+1. 自动启动测试服务，醒目显示要填的 VPS IP
+2. 去本地电脑跑本地端（第 2 步）
+3. 回 VPS 窗口填家里宽带出口 IP 测回程命中（可回车跳过），命中数字醒目显示，填回本地端
+4. 保持运行；本地测完回 VPS 窗口按 Ctrl+C，自动停服务、恢复防火墙、清理临时工具
 
-测试端口对公网开放、无口令，脚本设了 30 分钟自动停，但测完请在菜单里选 1 或 2 停掉，别开着过夜被人蹭带宽。
+测试端口对公网开放、无口令，脚本设了 30 分钟自动停并清理，但测完请按 Ctrl+C 停掉，别开着过夜被人蹭带宽。
 
 ### 2. 本地端（Windows）
 
 打开 PowerShell，粘贴运行：
 
 ```powershell
-curl.exe -o home-test.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@de4b178b2cdd9ba52cef4e52d98b38c263315e7c/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\home-test.ps1
+curl.exe -o home-test.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@d1374e95f95623351652b85e98d5acdb046943f5/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\home-test.ps1
 ```
 
 iperf3 绿色版自动下载到临时目录、测完自动删除，不用自备、不用安装。
@@ -53,7 +52,7 @@ iperf3 绿色版自动下载到临时目录、测完自动删除，不用自备�
   精品段标准按运营商分开判：联通看 9929 `218.105.*`、电信看 CN2 `59.43.*`、移动看 CMIN2 `223.120.*`；
   路上见到别家精品段不算数。结论只对同地区、同运营商有参考。
 - 去程路由精品段识别（按上面运营商标准）
-- 回程 5 次 traceroute 精品命中率（在 VPS 端操作看结果再填本地端；混合池按流抽签，测一次会误判）
+- 回程 5 次 traceroute 精品命中率（VPS 端向导第 3 步测、数字填回本地端；混合池按流抽签，测一次会误判）
 - UDP 双向真丢包（5Mbps × 10 秒/向）
 - TCP 双向速率达成 + 重传率（限速 10Mbps × 10 秒/向；上行重传读 Windows 系统计数器实测）
 - ping 只作参考，不作判据
