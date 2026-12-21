@@ -218,9 +218,11 @@ try {
     Write-Host "curl.exe -s -o home-test.ps1 https://raw.githubusercontent.com/xiaohu911/pi-node-network-test/main/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\home-test.ps1 -VpsIp $vpsIp" -ForegroundColor Green
     $deadline = (Get-Date).AddSeconds(1800)
     $returnDone = $false
-    # 测完识别：见过本地连接，且连续 15 秒无已建立连接、iperf3 日志无新活动。
-    # 本地还没连永不弹；测试中途步骤间隔远小于 15 秒，不会误弹。
+    # 测完识别：测速连接出现过且已结束，连续 15 秒无连接/日志活动才弹。
+    # 回程后本地还要跑前置步骤，没见测速连接绝不按空闲退出；一直没等到测速则回程后 10 分钟才弹。
     $seenPeer = $false
+    $seenSpeed = $false
+    $returnAt = $null
     $lastActive = Get-Date
     $lastLogSize = 0
     $autoDone = $false
@@ -235,6 +237,7 @@ try {
         if ($estab -gt 0 -or $logSize -ne $lastLogSize) {
             $lastActive = Get-Date
             $lastLogSize = $logSize
+            if ($returnDone -and $estab -gt 0) { $seenSpeed = $true }
         }
         if (-not $returnDone) {
             $peer = Get-PeerIp
@@ -250,10 +253,16 @@ try {
                     if (-not (Start-Server)) { break }
                 }
                 $lastActive = Get-Date
+                $returnAt = $lastActive
                 if (Test-Path $script:ServerLog) { $lastLogSize = (Get-Item $script:ServerLog).Length }
             }
-        } elseif ($seenPeer -and ((Get-Date) - $lastActive).TotalSeconds -ge 15) {
+        } elseif ($seenSpeed -and ((Get-Date) - $lastActive).TotalSeconds -ge 15) {
             Say "本地测完，自动停止。"
+            $autoDone = $true
+            break
+        }
+        if ($returnDone -and -not $seenSpeed -and $returnAt -and ((Get-Date) - $returnAt).TotalSeconds -ge 600) {
+            Say "等不到本地测速，自动停止。"
             $autoDone = $true
             break
         }

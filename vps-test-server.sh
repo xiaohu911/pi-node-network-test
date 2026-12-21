@@ -257,10 +257,13 @@ echo "本地电脑 PowerShell 粘贴运行（零输入，只看结果）："
 printf "%scurl.exe -s -o home-test.ps1 https://raw.githubusercontent.com/xiaohu911/pi-node-network-test/main/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\\home-test.ps1 -VpsIp %s%s\n" "$C_IP" "$VPS_IP" "$C_OFF"
 
 # 等本地端连进来，自动拿来源 IP 测回程；本地测完自动弹工具去留选项
-# 测完识别：见过本地连接，且连续 15 秒无已建立连接、iperf3 日志无新活动。
-# 本地还没连永不弹；测试中途步骤间隔远小于 15 秒，不会误弹。
+# 测完识别：测速连接出现过且已结束，连续 15 秒无已建立连接、iperf3 日志无新活动才弹。
+# 回程测完本地还要跑识别/ping/下载工具等前置步骤，没见测速连接绝不按空闲退出；
+# 一直没等到测速则回程后 10 分钟才弹（30 分钟总上限不变）。
 RETURN_DONE=0
 SEEN_PEER=0
+SEEN_SPEED=0
+RETURN_AT=0
 LAST_ACTIVE=$(date +%s)
 LAST_LOG_SIZE=0
 DEADLINE=$(( $(date +%s) + 1800 ))
@@ -276,6 +279,7 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
   if [ "$ESTAB" -gt 0 ] || [ "$LOG_SIZE" != "$LAST_LOG_SIZE" ]; then
     LAST_ACTIVE=$NOW
     LAST_LOG_SIZE=$LOG_SIZE
+    [ "$RETURN_DONE" -eq 1 ] && [ "$ESTAB" -gt 0 ] && SEEN_SPEED=1
   fi
   if [ "$RETURN_DONE" -eq 0 ]; then
     PEER=""
@@ -293,10 +297,16 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
         start_server || { cleanup_all ask; exit 1; }
       fi
       LAST_ACTIVE=$(date +%s)
+      RETURN_AT=$LAST_ACTIVE
       LAST_LOG_SIZE=$(stat -c%s "$LOG" 2>/dev/null || echo 0)
     fi
-  elif [ "$SEEN_PEER" -eq 1 ] && [ $((NOW - LAST_ACTIVE)) -ge 15 ]; then
+  elif [ "$SEEN_SPEED" -eq 1 ] && [ $((NOW - LAST_ACTIVE)) -ge 15 ]; then
     echo "本地测完，自动停止。"
+    cleanup_all ask
+    exit 0
+  fi
+  if [ "$RETURN_DONE" -eq 1 ] && [ "$SEEN_SPEED" -eq 0 ] && [ "$RETURN_AT" -gt 0 ] && [ $((NOW - RETURN_AT)) -ge 600 ]; then
+    echo "等不到本地测速，自动停止。"
     cleanup_all ask
     exit 0
   fi

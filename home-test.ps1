@@ -273,10 +273,10 @@ function Run-Iperf($argsList) {
         try { $r = $out | ConvertFrom-Json } catch { }
         if ($r -and $r.end -and -not $r.error) { return $r }
         if ($try -lt 3) {
-            Say "  没测到，3秒后重试..."
             Start-Sleep -Seconds 3
-        } elseif ($r -and $r.error) {
-            Say "  测不到：$($r.error)"
+        } elseif (-not $script:IperfFailShown) {
+            $script:IperfFailShown = $true
+            Say "  测速连接失败，检查VPS端是否还在运行。"
         }
     }
     return $null
