@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Pi节点VPS线路测试 - VPS 端（Ubuntu / Debian 通用，免安装残留）
-# 用法：见 README 一行命令；启动后进入中文菜单，测完在菜单里选停用/清理，
-#       不用再复制带 stop 的命令（stop 参数仍兼容）。
-# 免安装说明：iperf3 原本就有就直接用；原本没有、由本脚本 apt 装的，
-#             菜单选 1 时自动 apt remove 卸载，不留软件、不留进程、不留自启。
+# 用法：见 README 一行命令。启动后按顺序向导走，不用选菜单：
+#       自动起测试服务 -> 去本地跑本地端 -> 填家里出口 IP 测回程 -> 保持运行。
+#       测完按 Ctrl+C，或等 30 分钟自动停，临时装的工具和防火墙规则一并清理。
 set -u
 PORT="${PORT:-15201}"
 PIDFILE="/tmp/vps-line-test-iperf3.pid"
@@ -11,7 +10,7 @@ MARKER="/tmp/vps-line-test-installed-by-script"
 TR_MARKER="/tmp/vps-line-test-traceroute-by-script"
 LOG="/tmp/vps-line-test-iperf3.log"
 FW_MARKER="/tmp/vps-line-test-fw-by-script"
-LAST_RESULT="尚未测回程路由"
+CLEANED=0
 
 sudo_cmd() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi; }
 
@@ -83,8 +82,10 @@ stop_service() {
   close_firewall
 }
 
-# 菜单 1：停用并删除脚本及测试工具
+# 全部清理：停服务、恢复防火墙、卸载临时装的工具（只跑一次）
 cleanup_all() {
+  [ "$CLEANED" -eq 1 ] && return 0
+  CLEANED=1
   stop_service
   if [ -f "$MARKER" ]; then
     echo "iperf3 是本脚本临时安装的，正在自动卸载..."
@@ -101,18 +102,11 @@ cleanup_all() {
   echo "清理完成，不留进程、不留自启、不留临时文件。"
 }
 
-# 菜单 2：停用脚本保留测试工具
-stop_keep_tools() {
-  stop_service
-  rm -f "$LOG"
-  echo "已停用，测试工具保留。下次运行本脚本可直接再测。"
-}
-
 if [ "${1:-}" = "stop" ]; then cleanup_all; exit 0; fi
 
 ensure_iperf3() {
   if ! command -v iperf3 >/dev/null 2>&1; then
-    echo "未找到 iperf3，正在临时安装（需要 root 或 sudo，菜单选 1 时自动卸载）..."
+    echo "未找到 iperf3，正在临时安装（需要 root 或 sudo，测完自动卸载）..."
     if sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq iperf3; then
       touch "$MARKER"
     else
@@ -159,94 +153,124 @@ start_server() {
 
 # 回程路由：按本地运营商数对应精品段
 test_return() {
-  read -r -p "输入你家宽带公网 IP（不知道就直接回车跳过）: " HOME_IP
+  echo ""
+  echo "【第 3 步】测回程（可跳过）"
+  echo "------------------------------------------------"
+  echo "  回程是 VPS 往你家走的路，要填你家宽带的出口 IP。"
+  echo "  不知道就直接回车跳过，本地端问命中数时也直接回车。"
+  echo ""
+  if ! read -r -p "  你家宽带出口 IP（回车跳过）: " HOME_IP; then
+    HOME_IP=""
+  fi
   if [ -z "${HOME_IP:-}" ]; then
-    echo "已跳过回程路由测试。"
+    echo ""
+    echo "  已跳过回程测试。"
     return
   fi
-  read -r -p "你家宽带是哪家？1=联通 2=电信 3=移动（直接回车=三家都数）: " ISP_SEL
+  if ! echo "$HOME_IP" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+    echo ""
+    echo "  IP 格式不对，已跳过回程测试。"
+    echo "  本地端问命中数时直接回车，别填 0。"
+    return
+  fi
+  if ! read -r -p "  你家宽带是哪家？1=联通 2=电信 3=移动（回车=三家都数）: " ISP_SEL; then
+    ISP_SEL=""
+  fi
   case "${ISP_SEL:-}" in
     1) PAT='(^| )218\.105\.'; NAME="联通 9929" ;;
     2) PAT='(^| )59\.43\.';   NAME="电信 CN2" ;;
     3) PAT='(^| )223\.120\.'; NAME="移动 CMIN2" ;;
     *) PAT='(^| )218\.105\.|(^| )59\.43\.|(^| )223\.120\.'; NAME="精品段（9929/CN2/CMIN2）" ;;
   esac
-  # 精简镜像常没装 traceroute：没有就临时装（菜单选 1 自动卸载），装不上就明说未测，绝不报 0/5 误判
   if ! command -v traceroute >/dev/null 2>&1 && ! command -v tracepath >/dev/null 2>&1; then
-    echo "系统没装路由追踪工具，正在临时安装 traceroute（菜单选 1 时自动卸载）..."
+    echo ""
+    echo "  系统没装路由追踪工具，正在临时安装 traceroute（测完自动卸载）..."
     if sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq traceroute; then
       touch "$TR_MARKER"
     fi
   fi
   if ! command -v traceroute >/dev/null 2>&1 && ! command -v tracepath >/dev/null 2>&1; then
-    echo "回程路由：未测（traceroute 装不上）。本地端问命中数时直接回车跳过，别填 0。"
-    LAST_RESULT="回程路由未测（traceroute 装不上）"
+    echo ""
+    echo "  回程路由：未测（traceroute 装不上）。"
+    echo "  本地端问命中数时直接回车跳过，别填 0。"
     return
   fi
-  echo "正在从 VPS 向 $HOME_IP 做 5 次路由追踪（数 $NAME 命中）..."
+  echo ""
+  echo "  正在从 VPS 向你家做 5 次路由追踪，数 $NAME 命中，约 1 分钟..."
   HITS=0
   for i in 1 2 3 4 5; do
     OUT="$(traceroute -n -w 2 -q 1 -m 20 "$HOME_IP" 2>/dev/null || tracepath -n -m 20 "$HOME_IP" 2>/dev/null)"
     if echo "$OUT" | grep -Eq "$PAT"; then
-      HITS=$((HITS+1)); echo "  第 $i 次：命中 $NAME"
+      HITS=$((HITS+1)); echo "    第 $i 次：命中 $NAME"
     else
-      echo "  第 $i 次：未命中 $NAME"
+      echo "    第 $i 次：未命中 $NAME"
     fi
   done
-  echo "回程 $NAME 命中：$HITS/5"
-  echo "（把这个数字填到本地端脚本的提示里）"
-  LAST_RESULT="回程 $NAME 命中：$HITS/5"
+  echo ""
+  echo "================================================"
+  echo "  回程 $NAME 命中：$HITS / 5"
+  echo "================================================"
+  echo ""
+  echo "  >>> 本地端问回程命中数时，填这个数字：$HITS"
+  echo ""
 }
 
-echo "==============================================="
-echo " Pi节点VPS线路测试 - 第 1 步（VPS 端，Ubuntu/Debian 通用）"
-echo " 本脚本将做："
-echo "  1. 检查 iperf3：有就直接用；没有就临时 apt 安装"
-echo "  2. 临时放行系统防火墙 TCP+UDP $PORT，启动测试服务（30 分钟自动停、规则自动恢复）"
-echo "  3. 进入中文菜单：测回程、重新测试、停用清理都在菜单里选"
-echo "==============================================="
-
+echo ""
+echo "================================================"
+echo "        Pi 节点 VPS 线路测试 · VPS 端"
+echo "          （Ubuntu / Debian 通用）"
+echo "================================================"
+echo ""
+echo "  不用选菜单，跟着顺序走就行："
+echo "    1  自动启动测试服务"
+echo "    2  去本地电脑跑本地端"
+echo "    3  回这里填家里出口 IP 测回程（可跳过）"
+echo "    4  保持运行，测完按 Ctrl+C 清理"
+echo ""
+echo "  临时装的工具和防火墙规则，测完自动清理恢复，不留残留。"
+echo "------------------------------------------------"
+echo ""
+echo "【第 1 步】启动测试服务"
+echo "------------------------------------------------"
 ensure_iperf3
 open_firewall
 if ! start_server; then close_firewall; exit 1; fi
 
+# Ctrl+C / 关窗口 / 被终止：连服务带清理一起做
+trap 'echo ""; echo "  收到停止，正在清理..."; cleanup_all; exit 0' HUP INT TERM
+
 VPS_IP="$(curl -4 -s -m 5 https://api.ipify.org || hostname -I | awk '{print $1}')"
 echo ""
-echo ">>> 现在去本地电脑打开 PowerShell，运行本地端脚本，"
-echo ">>> 提示输入 VPS IP 时填：$VPS_IP   端口填：$PORT"
-echo ">>> 系统防火墙已由脚本临时放行；云厂商安全组若有，请在控制台放行 TCP+UDP $PORT。"
+echo "【第 2 步】去本地电脑跑本地端"
+echo "------------------------------------------------"
+echo ""
+echo "  现在去本地电脑打开 PowerShell，运行本地端脚本。"
+echo ""
+echo "  本地端提示输入 VPS IP 时填："
+echo ""
+echo "        $VPS_IP"
+echo ""
+echo "  端口填：$PORT"
 echo ""
 
-# 还在菜单里就关窗口/Ctrl+C：连测试服务一起停，端口随窗口关闭。
-# 选 4 是明确要求保持运行，脚本正常退出、不触发这里，服务继续跑满 30 分钟。
-trap 'echo ""; stop_service; exit 0' HUP INT TERM
+test_return
 
-while true; do
-  echo "-----------------------------------------------"
-  echo " 当前状态：测试服务端口 $PORT 运行中（30 分钟自动停）"
-  echo " 上次结果：$LAST_RESULT"
-  echo " 请选择："
-  echo "  1) 停用并删除脚本及测试工具（清理进程+临时装的工具）"
-  echo "  2) 停用脚本保留测试工具（只停服务，不卸载）"
-  echo "  3) 重新测试（重跑回程路由命中）"
-  echo "  4) 退出菜单保持服务运行（30 分钟自动停，测完记得回来停）"
-  if ! read -r -p "输入数字后回车: " CHOICE; then
-    echo ""
-    echo "窗口已关闭，正在停测试服务..."
-    stop_service
-    break
-  fi
-  case "${CHOICE:-}" in
-    1) cleanup_all; break ;;
-    2) stop_keep_tools; break ;;
-    3) test_return ;;
-    4) echo "已退出菜单，测试服务继续运行，30 分钟后自动停、临时防火墙规则自动删除。"
-       if [ -f "$FW_MARKER" ]; then
-         FW_TOKEN="$(cat "$FW_MARKER")"
-         ( sleep 1800; [ "$(cat "$FW_MARKER" 2>/dev/null)" = "$FW_TOKEN" ] && close_firewall ) >/dev/null 2>&1 &
-         disown 2>/dev/null
-       fi
-       break ;;
-    *) echo "没看懂，请输入 1、2、3 或 4。" ;;
-  esac
+echo ""
+echo "【第 4 步】保持运行"
+echo "------------------------------------------------"
+echo ""
+echo "  测试服务运行中，端口 $PORT。"
+echo "  本地端测完后，回到这个窗口按 Ctrl+C，"
+echo "  脚本会自动停服务、恢复防火墙、卸载临时装的工具。"
+echo ""
+echo "  不管它也行：30 分钟后自动停并清理。"
+echo "  别开着过夜，端口对公网开放会被人蹭带宽。"
+echo ""
+
+# 保持运行到 iperf3 超时退出（30 分钟）或用户 Ctrl+C
+while [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; do
+  sleep 5
 done
+
+echo "  30 分钟到，自动停止并清理..."
+cleanup_all
