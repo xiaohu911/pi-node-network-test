@@ -217,8 +217,8 @@ echo "等本地端连接，自动测回程...（测完自动弹选项，30分钟
 printf "去本地跑本地端，VPS IP填：%s%s%s\n" "$C_IP" "$VPS_IP" "$C_OFF"
 
 # 等本地端连进来，自动拿来源 IP 测回程；本地测完自动弹工具去留选项
-# 测完识别：见过本地连接，且连续 90 秒无已建立连接、iperf3 日志无新活动。
-# 本地还没连永不弹；测试中途步骤间隔远小于 90 秒，不会误弹。
+# 测完识别：见过本地连接，且连续 15 秒无已建立连接、iperf3 日志无新活动。
+# 本地还没连永不弹；测试中途步骤间隔远小于 15 秒，不会误弹。
 RETURN_DONE=0
 SEEN_PEER=0
 LAST_ACTIVE=$(date +%s)
@@ -244,7 +244,7 @@ while [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; do
       LAST_ACTIVE=$(date +%s)
       LAST_LOG_SIZE=$(stat -c%s "$LOG" 2>/dev/null || echo 0)
     fi
-  elif [ "$SEEN_PEER" -eq 1 ] && [ $((NOW - LAST_ACTIVE)) -ge 90 ]; then
+  elif [ "$SEEN_PEER" -eq 1 ] && [ $((NOW - LAST_ACTIVE)) -ge 15 ]; then
     echo "本地测完，自动停止。"
     cleanup_all ask
     exit 0

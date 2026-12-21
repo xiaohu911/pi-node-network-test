@@ -90,7 +90,7 @@ try {
 } catch { }
 
 # ---------- 第 0 步：运营商/地区/公网检测 ----------
-Step 1 "自动识别运营商与地区"
+Step 1 "自动识别运营商与地区（约30秒）"
 $exitIp = $null; $detectedIsp = ""; $detectedRegion = ""; $exitReliable = $false
 try {
     if ($script:RouteAdded -and $script:RouteGateway) {
@@ -274,27 +274,27 @@ if ($ReturnHits -lt 0) {
 # 结论
 Say ""
 $score = 0; $reasons = @()
-if ($premium) { $score += 2; $reasons += "去程进 $premiumName" } else { $reasons += "去程未见 $premiumName" }
+if ($premium) { $score += 2; $reasons += "去程进 $premiumName（+2分）" } else { $reasons += "去程未见 $premiumName（0分，扣2分）" }
 if ($ReturnHits -ge 0) {
-    if ($ReturnHits -ge 3) { $score += 2; $reasons += "回程 $premiumName 命中 $ReturnHits/5" }
-    elseif ($ReturnHits -ge 1) { $score += 1; $reasons += "回程 $premiumName 命中仅 $ReturnHits/5（混合池抽签）" }
-    else { $reasons += "回程 0/5 未进 $premiumName" }
-} else { $reasons += "回程未测（VPS 端脚本里可测）" }
+    if ($ReturnHits -ge 3) { $score += 2; $reasons += "回程 $premiumName 命中 $ReturnHits/5（+2分）" }
+    elseif ($ReturnHits -ge 1) { $score += 1; $reasons += "回程 $premiumName 命中仅 $ReturnHits/5（混合池抽签）（+1分，扣1分）" }
+    else { $reasons += "回程 0/5 未进 $premiumName（0分，扣2分）" }
+} else { $reasons += "回程未测（VPS 端脚本里可测）（0分，扣2分）" }
 $worstUdp = @($udpUpLoss, $udpDownLoss) | Where-Object { $null -ne $_ } | Measure-Object -Maximum | Select-Object -ExpandProperty Maximum
 if ($null -ne $worstUdp) {
-    if ($worstUdp -le 1) { $score += 3; $reasons += "UDP 丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）" }
-    elseif ($worstUdp -le 5) { $score += 1; $reasons += "UDP 丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）" }
-    else { $reasons += "UDP 丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）" }
+    if ($worstUdp -le 1) { $score += 3; $reasons += "UDP 丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）（+3分）" }
+    elseif ($worstUdp -le 5) { $score += 1; $reasons += "UDP 丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）（+1分，扣2分）" }
+    else { $reasons += "UDP 丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）（0分，扣3分）" }
 }
 if ($null -ne $tcpUpMbps -and $null -ne $tcpDownMbps) {
     $reOk = (($null -eq $tcpUpRe -or $tcpUpRe -le 1) -and ($null -eq $tcpDownRe -or $tcpDownRe -le 1))
     $reBad = (($null -ne $tcpUpRe -and $tcpUpRe -gt 5) -or ($null -ne $tcpDownRe -and $tcpDownRe -gt 5))
     if ($reOk -and $tcpUpMbps -ge 8 -and $tcpDownMbps -ge 8) {
-        $score += 2; $reasons += "TCP 传输速率（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）"
+        $score += 2; $reasons += "TCP 传输速率（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）（+2分）"
     } elseif (-not $reBad -and $tcpUpMbps -ge 5 -and $tcpDownMbps -ge 5) {
-        $score += 1; $reasons += "TCP 传输速率（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）"
+        $score += 1; $reasons += "TCP 传输速率（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）（+1分，扣1分）"
     } else {
-        $reasons += "TCP 传输速率（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）"
+        $reasons += "TCP 传输速率（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）（0分，扣2分）"
     }
 }
 $hour = (Get-Date).Hour
@@ -349,7 +349,15 @@ if ($incomplete) {
     SaySeg @(@("脚本评分：","White"),@("$verdict $score/9",(GoodColor $score 7 4)),@("（$periodName）                 预计在线率约 ","White"),@("$rateLo-$rateHi",(GoodColor $rateLo 97.5 95)),@("（估算值）","White"))
     if (-not $evening) { Say "非晚高峰，估算偏乐观，晚高峰必复测。" }
 }
-foreach ($r in $reasons) { Say "· $r" }
+foreach ($r in $reasons) {
+    if ($r -match '^(.*)（(\+\d+分|0分)(?:，(扣\d+分))?）$') {
+        $segs = @(@("· $($Matches[1])（","White"))
+        $segs += ,@($Matches[2], $(if ($Matches[2] -eq "0分") { "Red" } else { "Green" }))
+        if ($Matches[3]) { $segs += ,@("，","White"); $segs += ,@($Matches[3], $(if ($Matches[2] -eq "0分") { "Red" } else { "Yellow" })) }
+        $segs += ,@("）","White")
+        SaySeg $segs
+    } else { Say "· $r" }
+}
 Say "================================================"
 } finally {
     $removeTool = $false

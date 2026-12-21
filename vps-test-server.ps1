@@ -186,8 +186,8 @@ try {
     Write-Host "去本地跑本地端，VPS IP填：" -NoNewline; Write-Host $vpsIp -ForegroundColor Green
     $deadline = (Get-Date).AddSeconds(1800)
     $returnDone = $false
-    # 测完识别：见过本地连接，且连续 90 秒无已建立连接、iperf3 日志无新活动。
-    # 本地还没连永不弹；测试中途步骤间隔远小于 90 秒，不会误弹。
+    # 测完识别：见过本地连接，且连续 15 秒无已建立连接、iperf3 日志无新活动。
+    # 本地还没连永不弹；测试中途步骤间隔远小于 15 秒，不会误弹。
     $seenPeer = $false
     $lastActive = Get-Date
     $lastLogSize = 0
@@ -212,7 +212,7 @@ try {
                 $lastActive = Get-Date
                 if (Test-Path $script:ServerLog) { $lastLogSize = (Get-Item $script:ServerLog).Length }
             }
-        } elseif ($seenPeer -and ((Get-Date) - $lastActive).TotalSeconds -ge 90) {
+        } elseif ($seenPeer -and ((Get-Date) - $lastActive).TotalSeconds -ge 15) {
             Say "本地测完，自动停止。"
             $autoDone = $true
             break
