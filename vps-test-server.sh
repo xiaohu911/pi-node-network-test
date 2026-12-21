@@ -213,8 +213,8 @@ if ! start_server; then close_firewall; exit 1; fi
 trap 'cleanup_all ask; exit 0' HUP INT TERM
 
 VPS_IP="$(curl -4 -s -m 5 https://api.ipify.org || hostname -I | awk '{print $1}')"
-printf "去本地跑本地端，VPS IP填：%s%s%s，端口：%s\n" "$C_IP" "$VPS_IP" "$C_OFF" "$PORT"
 echo "等本地端连接，自动测回程...（测完按Ctrl+C，30分钟自动停）"
+printf "去本地跑本地端，VPS IP填：%s%s%s\n" "$C_IP" "$VPS_IP" "$C_OFF"
 
 # 等本地端连进来，自动拿来源 IP 测回程；保持运行到超时或 Ctrl+C
 RETURN_DONE=0

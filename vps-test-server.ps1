@@ -181,10 +181,9 @@ if (-not $vpsIp) {
         Where-Object { $_.IPAddress -notlike "169.254.*" -and $_.IPAddress -ne "127.0.0.1" } |
         Select-Object -First 1).IPAddress
 }
-Write-Host "去本地跑本地端，VPS IP填：" -NoNewline; Write-Host $vpsIp -ForegroundColor Green -NoNewline; Write-Host "，端口：$Port"
-
 try {
     Say "等本地端连接，自动测回程...（测完按Ctrl+C，30分钟自动停）"
+    Write-Host "去本地跑本地端，VPS IP填：" -NoNewline; Write-Host $vpsIp -ForegroundColor Green
     $deadline = (Get-Date).AddSeconds(1800)
     $returnDone = $false
     while ((Get-Date) -lt $deadline) {
