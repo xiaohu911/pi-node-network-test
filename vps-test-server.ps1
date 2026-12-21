@@ -1,7 +1,7 @@
 ﻿# Pi节点VPS线路测试 - VPS 端（Windows 版，免安装残留）
 # 用法：见 README 一行命令。启动后按顺序向导走，不用选菜单：
 #       自动起测试服务 -> 去本地跑本地端 -> 自动拿来源 IP 测回程 -> 保持运行。
-#       测完按 Ctrl+C 选工具去留（默认保留免重下），或等 30 分钟自动停；防火墙规则一并恢复。
+#       本地测完自动弹工具去留选项（默认保留免重下），也可按 Ctrl+C，或等 30 分钟自动停；防火墙规则一并恢复。
 param(
     [int]$Port = 15201
 )
@@ -151,7 +151,7 @@ function Test-ReturnAuto($homeIp) {
         if ($out -match '59\.43\.') { $hCn2++ }
         if ($out -match '223\.120\.') { $hCmin2++ }
     }
-    # 哪家精品段命中最多就是哪家线路，自动判运营商
+    # 哪家精品段命中最多就是哪家线路，自动识别运营商
     $hits = $h9929; $name = "联通 9929"
     if ($hCn2 -gt $hits) { $hits = $hCn2; $name = "电信 CN2" }
     if ($hCmin2 -gt $hits) { $hits = $hCmin2; $name = "移动 CMIN2" }
@@ -182,24 +182,44 @@ if (-not $vpsIp) {
         Select-Object -First 1).IPAddress
 }
 try {
-    Say "等本地端连接，自动测回程...（测完按Ctrl+C，30分钟自动停）"
+    Say "等本地端连接，自动测回程...（测完自动弹选项，30分钟自动停）"
     Write-Host "去本地跑本地端，VPS IP填：" -NoNewline; Write-Host $vpsIp -ForegroundColor Green
     $deadline = (Get-Date).AddSeconds(1800)
     $returnDone = $false
+    # 测完识别：见过本地连接，且连续 90 秒无已建立连接、iperf3 日志无新活动。
+    # 本地还没连永不弹；测试中途步骤间隔远小于 90 秒，不会误弹。
+    $seenPeer = $false
+    $lastActive = Get-Date
+    $lastLogSize = 0
+    $autoDone = $false
     while ((Get-Date) -lt $deadline) {
         $proc = Get-Process -Id $script:ServerPid -ErrorAction SilentlyContinue
         if (-not $proc) { break }
+        $logSize = 0
+        if (Test-Path $script:ServerLog) { $logSize = (Get-Item $script:ServerLog).Length }
+        $estab = @(Get-NetTCPConnection -LocalPort $Port -State Established -ErrorAction SilentlyContinue).Count
+        if ($estab -gt 0 -or $logSize -ne $lastLogSize) {
+            $lastActive = Get-Date
+            $lastLogSize = $logSize
+        }
         if (-not $returnDone) {
             $peer = Get-PeerIp
             if ($peer -match '^(\d{1,3}\.){3}\d{1,3}$') {
                 $returnDone = $true
-                Say "运行中，测完按Ctrl+C（30分钟自动停）。"
+                $seenPeer = $true
+                Say "运行中，测完自动弹选项（30分钟自动停）。"
                 Test-ReturnAuto $peer
+                $lastActive = Get-Date
+                if (Test-Path $script:ServerLog) { $lastLogSize = (Get-Item $script:ServerLog).Length }
             }
+        } elseif ($seenPeer -and ((Get-Date) - $lastActive).TotalSeconds -ge 90) {
+            Say "本地测完，自动停止。"
+            $autoDone = $true
+            break
         }
         Start-Sleep -Seconds 2
     }
-    Say "30分钟到，自动清理..."
+    if (-not $autoDone) { Say "30分钟到，自动清理..." }
 } finally {
     Cleanup-All
 }

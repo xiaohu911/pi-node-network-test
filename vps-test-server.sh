@@ -2,7 +2,7 @@
 # Pi节点VPS线路测试 - VPS 端（Ubuntu / Debian 通用，免安装残留）
 # 用法：见 README 一行命令。启动后按顺序向导走，不用选菜单：
 #       自动起测试服务 -> 去本地跑本地端 -> 自动拿来源 IP 测回程 -> 保持运行。
-#       测完按 Ctrl+C 选工具去留（默认保留免重装），或等 30 分钟自动停；防火墙规则一并恢复。
+#       本地测完自动弹工具去留选项（默认保留免重装），也可按 Ctrl+C，或等 30 分钟自动停；防火墙规则一并恢复。
 set -u
 PORT="${PORT:-15201}"
 PIDFILE="/tmp/vps-line-test-iperf3.pid"
@@ -193,7 +193,7 @@ test_return_auto() {
     echo "$OUT" | grep -Eq '(^| )59\.43\.' && HCN2=$((HCN2+1))
     echo "$OUT" | grep -Eq '(^| )223\.120\.' && HCMIN2=$((HCMIN2+1))
   done
-  # 哪家精品段命中最多就是哪家线路，自动判运营商
+  # 哪家精品段命中最多就是哪家线路，自动识别运营商
   local HITS=$H9929 NAME="联通 9929"
   if [ "$HCN2" -gt "$HITS" ]; then HITS=$HCN2; NAME="电信 CN2"; fi
   if [ "$HCMIN2" -gt "$HITS" ]; then HITS=$HCMIN2; NAME="移动 CMIN2"; fi
@@ -213,19 +213,41 @@ if ! start_server; then close_firewall; exit 1; fi
 trap 'cleanup_all ask; exit 0' HUP INT TERM
 
 VPS_IP="$(curl -4 -s -m 5 https://api.ipify.org || hostname -I | awk '{print $1}')"
-echo "等本地端连接，自动测回程...（测完按Ctrl+C，30分钟自动停）"
+echo "等本地端连接，自动测回程...（测完自动弹选项，30分钟自动停）"
 printf "去本地跑本地端，VPS IP填：%s%s%s\n" "$C_IP" "$VPS_IP" "$C_OFF"
 
-# 等本地端连进来，自动拿来源 IP 测回程；保持运行到超时或 Ctrl+C
+# 等本地端连进来，自动拿来源 IP 测回程；本地测完自动弹工具去留选项
+# 测完识别：见过本地连接，且连续 90 秒无已建立连接、iperf3 日志无新活动。
+# 本地还没连永不弹；测试中途步骤间隔远小于 90 秒，不会误弹。
 RETURN_DONE=0
+SEEN_PEER=0
+LAST_ACTIVE=$(date +%s)
+LAST_LOG_SIZE=0
 while [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; do
+  NOW=$(date +%s)
+  LOG_SIZE=$(stat -c%s "$LOG" 2>/dev/null || echo 0)
+  ESTAB=0
+  if command -v ss >/dev/null 2>&1; then
+    ESTAB=$(ss -tnH state established 2>/dev/null | awk -v p=":$PORT" '$4 ~ p"$"' | wc -l)
+  fi
+  if [ "$ESTAB" -gt 0 ] || [ "$LOG_SIZE" != "$LAST_LOG_SIZE" ]; then
+    LAST_ACTIVE=$NOW
+    LAST_LOG_SIZE=$LOG_SIZE
+  fi
   if [ "$RETURN_DONE" -eq 0 ]; then
     PEER="$(peer_ip)"
     if echo "$PEER" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
       RETURN_DONE=1
-      echo "运行中，测完按Ctrl+C（30分钟自动停）。"
+      SEEN_PEER=1
+      echo "运行中，测完自动弹选项（30分钟自动停）。"
       test_return_auto "$PEER"
+      LAST_ACTIVE=$(date +%s)
+      LAST_LOG_SIZE=$(stat -c%s "$LOG" 2>/dev/null || echo 0)
     fi
+  elif [ "$SEEN_PEER" -eq 1 ] && [ $((NOW - LAST_ACTIVE)) -ge 90 ]; then
+    echo "本地测完，自动停止。"
+    cleanup_all ask
+    exit 0
   fi
   sleep 2
 done

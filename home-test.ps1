@@ -134,8 +134,8 @@ try {
 if (-not $Isp) { $Isp = $detectedIsp }
 $script:TraceOut = $null
 if (-not $Isp) {
-    # 出口判不出（开代理等）：跑去程路由，按精品段/骨干段自动判运营商，结果留给第2步复用
-    Say "  出口判不出运营商，看去程路由自动判（约30秒）..."
+    # 出口看不出（开代理等）：跑去程路由，按精品段/骨干段自动识别运营商，结果留给第2步复用
+    Say "  出口看不出运营商，看去程路由测试（约30秒）..."
     $script:TraceOut = tracert -d -w 1500 -h 20 $VpsIp 2>$null | Out-String
     $cands = @(
         @{ Pat = "59\.43\.";   Isp = "电信" },
@@ -155,7 +155,7 @@ if (-not $Isp) {
     $Isp = switch ($sel) { "1" {"联通"} "2" {"电信"} "3" {"移动"} default {"其他"} }
 }
 if (-not $Region) { $Region = $detectedRegion }
-if (-not $Region) { $Region = "本地" }  # 自动定位不到就不问，运营商从出口/路由判
+if (-not $Region) { $Region = "本地" }  # 自动定位不到就不问，运营商从出口/路由识别
 # 按运营商定精品段标准
 $premiumName, $premiumPat = switch ($Isp) {
     "联通" { "联通 9929", "218\.105\." }
@@ -216,11 +216,11 @@ if ($ping) {
     Say "  ping不通（可能禁ping），继续。"
 }
 
-# 2. 去程路由（按运营商判精品段）
-Step 2 "去程路由（判 $premiumName）"
+# 2. 去程路由（按运营商测试精品段）
+Step 2 "去程路由（测试 $premiumName）"
 if ($script:TraceOut) { $trace = $script:TraceOut }
 else { Say "  追踪中，约30秒..."; $trace = tracert -d -w 1500 -h 20 $VpsIp 2>$null | Out-String }
-# 运营商交叉验证：出口IP库判的与去程路由段冲突时，以路由段为准
+# 运营商交叉验证：出口IP库识别的与去程路由段冲突时，以路由段为准
 $routeCands = @(
     @{ Pat = "59\.43\."; Isp = "电信" }, @{ Pat = "218\.105\."; Isp = "联通" },
     @{ Pat = "223\.120\."; Isp = "移动" }, @{ Pat = "202\.97\."; Isp = "电信" },
@@ -232,7 +232,7 @@ foreach ($c in $routeCands) {
     if ($m.Success -and ($bestIdx -lt 0 -or $m.Index -lt $bestIdx)) { $bestIdx = $m.Index; $routeIsp = $c.Isp }
 }
 if ($routeIsp -and $Isp -ne "其他" -and $routeIsp -ne $Isp) {
-    Say "  出口判$Isp、路由判$routeIsp，冲突以路由为准：$routeIsp"
+    Say "  出口是$Isp、路由是$routeIsp，不一致以路由为准：$routeIsp"
     $Isp = $routeIsp
     $premiumName, $premiumPat = switch ($Isp) {
         "联通" { "联通 9929", "218\.105\." }
@@ -309,7 +309,7 @@ if ($ReturnHits -lt 0) {
     if ($rh -match "^[0-5]$") { $ReturnHits = [int]$rh }
 }
 
-# 5. 判读
+# 5. 结论
 Step 4 "结论"
 $score = 0; $reasons = @()
 if ($premium) { $score += 2; $reasons += "去程进 $premiumName" } else { $reasons += "去程未见 $premiumName" }
