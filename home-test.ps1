@@ -15,49 +15,21 @@ $script:RouteAdded = $false
 $script:RouteVpsIp = ""
 
 function Say($t) { Write-Host $t }
-function Step($n, $t) {
-    Write-Host ""
-    Write-Host "【第 $n 步】$t" -ForegroundColor Cyan
-    Write-Host "------------------------------------------------"
-}
+function Step($n, $t) { Write-Host "[$n] $t" -ForegroundColor Cyan }
 function Cleanup {
     if ($script:RouteAdded -and $script:RouteVpsIp) {
         route delete $script:RouteVpsIp 2>$null | Out-Null
         $script:RouteAdded = $false
-        Say "已删除临时直连路由，恢复原样。"
+        
     }
     if ($script:TmpDir -and (Test-Path $script:TmpDir)) {
         Remove-Item -Recurse -Force $script:TmpDir -ErrorAction SilentlyContinue
-        Say "已删除临时下载的 iperf3，不留文件。"
+        
     }
 }
 
-Say ""
-Say "================================================"
-Say "        Pi 节点 VPS 线路测试 · 本地端"
-Say "                （免安装）"
-Say "================================================"
-Say ""
-Say "  本脚本只做只读测试，不改你的设置。"
-Say "  开代理时可选择临时直连，测完自动恢复。"
-Say ""
-Say "  测试内容："
-Say "    0  自动识别运营商和地区"
-Say "       不问省市、不查公网，没有公网一样测"
-Say "    1  ping 参考延迟（只参考，不作判据）"
-Say "    2  去程路由：看有没有进对应精品段"
-Say "    3  UDP 双向真丢包"
-Say "    4  TCP 双向速率和重传率"
-Say "    5  结论：适合 / 勉强 / 不适合"
-Say "       附预计昨日在线率区间（估算参考）"
-Say ""
-Say "  iperf3 绿色版自动下载到临时目录，"
-Say "  测完自动删除，不留文件。"
-Say ""
-Say "  前提：VPS 端已运行测试脚本"
-Say "        （Linux 或 Windows 版均可）"
-Say "------------------------------------------------"
-Say ""
+Say "Pi节点VPS线路测试 · 本地端（免安装，测完自动清理）"
+Say "前提：VPS端已运行测试脚本。"
 
 function Test-Ipv4($ip) {
     if ($ip -notmatch "^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$") { return $false }
@@ -80,10 +52,7 @@ try {
     $suspect = ($iface -match "TAP|OpenVPN|WireGuard|Wintun|TUN|sing|mihomo|clash|v2ray|Tailscale|Meta")
     if ($suspect) {
         Say ""
-        Say "检测到去 VPS 的流量走隧道网卡（$iface），你可能开着代理/VPN 全隧道。"
-        Say "这样测的是隧道里的路，不是宽带直连，成绩不准。"
-        Say "可以给这台 VPS 加一条临时直连路由绕过代理，测完脚本自动删除恢复。"
-        Say "注意：若这台 VPS 是正在跑节点的现役中转机，加直连可能晃动 frpc/hy2 连接，请确认后再加。"
+        Say "检测到代理全隧道（$iface），成绩不准。可加临时直连绕过，测完自动删。现役中转机加直连可能晃连接。"
         $ans = Read-Host "加临时直连测吗？Y=加（推荐） N=不加，直接回车=加"
         if ($ans -notmatch "^[Nn]") {
             $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -91,22 +60,22 @@ try {
             $cfgs = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq "Up" -and $_.InterfaceAlias -notmatch "TAP|OpenVPN|WireGuard|Wintun|TUN|sing|mihomo|clash|v2ray|Tailscale|Meta|Virtual|Hyper-V|Loopback" }
             foreach ($c in $cfgs) { $gw = $c.IPv4DefaultGateway.NextHop; if ($gw) { break } }
             if (-not $isAdmin) {
-                Say "加路由需要管理员权限：请右键 PowerShell 选以管理员身份运行再跑本脚本；"
+                Say "需管理员PowerShell重跑；"
                 if ($gw) { Say "或手动执行：route add $VpsIp mask 255.255.255.255 $gw （测完 route delete $VpsIp）" }
-                Say "本次先不加直连，成绩可能不准。"
+                Say "本次不加，成绩可能不准。"
             } elseif (-not $gw) {
-                Say "没找到物理网卡网关，加不了直连。请先关代理再测，或手动加静态路由。"
+                Say "没找到网关，加不了直连，请关代理再测。"
             } else {
                 route add $VpsIp mask 255.255.255.255 $gw 2>$null | Out-Null
                 if ($LASTEXITCODE -eq 0) {
                     $script:RouteAdded = $true; $script:RouteVpsIp = $VpsIp
-                    Say "已加临时直连：$VpsIp 经网关 $gw 直连，测完自动删除恢复。"
+                    Say "已加临时直连（网关 $gw），测完自动删。"
                 } else {
-                    Say "加直连失败（可能已有同名路由）。请先关代理再测，或手动检查 route print。"
+                    Say "加直连失败，请关代理再测。"
                 }
             }
         } else {
-            Say "不加直连，照常测。提醒：开着代理成绩可能不准，建议关代理复测。"
+            Say "不加直连，成绩可能不准。"
         }
     }
 } catch { }
@@ -123,9 +92,9 @@ try {
         elseif ($blob -match "Telecom|Chinanet|电信") { $detectedIsp = "电信" }
         elseif ($blob -match "Mobile|CMCC|移动") { $detectedIsp = "移动" }
         if ($info.countryCode -eq "CN") { $detectedRegion = "$($info.regionName) $($info.city)".Trim(); $exitReliable = $true }
-        else { Say "出口 IP 显示在 $($info.country)（可能开了代理/VPN）。请先关代理再测，否则结果不准。" }
+        else { Say "出口在$($info.country)，可能开着代理，成绩不准。" }
     }
-} catch { Say "自动识别出口信息失败，改手动填写（不影响测试）。" }
+} catch { }
 
 if (-not $Isp) { $Isp = $detectedIsp }
 if (-not $Isp) {
@@ -141,18 +110,16 @@ $premiumName, $premiumPat = switch ($Isp) {
     "移动" { "移动 CMIN2", "223\.120\." }
     default { "精品段（9929/CN2/CMIN2）", "218\.105\.|59\.43\.|223\.120\." }
 }
-Say "  运营商：$Isp（精品段标准：$premiumName）"
-Say "  地区：$Region"
-if ($exitIp) { Say "  宽带出口 IP：$exitIp" }
+Say "  $Region $Isp · 标准 $premiumName"
 
 # ---------- 免安装：自动下载 iperf3 绿色版到临时目录 ----------
 $Iperf3 = $null
 $existing = Get-Command iperf3 -ErrorAction SilentlyContinue
 if ($existing) {
     $Iperf3 = $existing.Source
-    Say "本机已有 iperf3，直接用（测完不动它）。"
+    
 } else {
-    Say "正在自动下载 iperf3 绿色版到临时目录（免安装，测完自动删除）..."
+    Say "下载iperf3..."
     try {
         $script:TmpDir = Join-Path $env:TEMP ("vps-line-test-" + [guid]::NewGuid().ToString("N").Substring(0,8))
         New-Item -ItemType Directory -Force $script:TmpDir | Out-Null
@@ -161,11 +128,10 @@ if ($existing) {
         Invoke-WebRequest -Uri "https://iperf.fr/download/windows/iperf-3.1.3-win64.zip" -OutFile $zip -TimeoutSec 60 -UseBasicParsing
         Expand-Archive -Path $zip -DestinationPath $script:TmpDir -Force
         $exe = Get-ChildItem -Recurse $script:TmpDir -Filter iperf3.exe | Select-Object -First 1
-        if ($exe) { $Iperf3 = $exe.FullName; Say "iperf3 绿色版就绪。" }
+        if ($exe) { $Iperf3 = $exe.FullName }
     } catch { Say "自动下载失败：$($_.Exception.Message)" }
     if (-not $Iperf3) {
-        Say "下载不到 iperf3，UDP/TCP 实测做不了。请检查网络后重试，或手动下载"
-        Say "https://iperf.fr/iperf-download.php 的 Windows 版放到脚本同目录再运行。"
+        Say "下载iperf3失败，检查网络后重试。"
         Cleanup; exit 1
     }
 }
@@ -178,25 +144,22 @@ $ping = Test-Connection -ComputerName $VpsIp -Count 10 -ErrorAction SilentlyCont
 if ($ping) {
     $avg = [math]::Round(($ping | Measure-Object ResponseTime -Average).Average); $pingAvg = $avg
     $loss = 100 - $ping.Count * 10
-    Say "  ping 平均 ${avg}ms，丢包 ${loss}%"
-    Say "  （只参考，ping 好看不代表线路适合）"
+    Say "  平均 ${avg}ms，丢包 ${loss}%（仅参考）"
 } else {
-    Say "  ping 不通。可能 VPS 禁 ping，"
-    Say "  不代表线路坏，继续往下测。"
+    Say "  ping不通（可能禁ping），继续。"
 }
 
 # 2. 去程路由（按运营商判精品段）
-Step 2 "去程路由（本地 -> VPS，按 $Isp 标准判 $premiumName）"
-Say "  正在追踪路由，约 30 秒，请稍等..."
+Step 2 "去程路由（判 $premiumName，约30秒）"
 $trace = tracert -d -w 1500 -h 20 $VpsIp 2>$null | Out-String
 $premium = ($trace -match $premiumPat)
-if ($premium) { Say "  结果：去程命中 $premiumName" }
+if ($premium) { Say "  命中 $premiumName" }
 else {
-    Say "  结果：去程未见 $premiumName（普通骨干）。"
+    Say "  未见 $premiumName（普通骨干）"
     if ($Isp -ne "其他" -and $trace -match "218\.105\.|59\.43\.|223\.120\.") {
-        Say "注意：路上见到的是别家精品段，对你家 $Isp 不算数，别被商家宣传带偏。"
+        Say "  路上是别家精品段，对$Isp不算数。"
     }
-    Say "单次追踪可能漏看，以 UDP/TCP 实测为准。"
+    
 }
 
 function Run-Iperf($argsList) {
@@ -208,37 +171,35 @@ function Run-Iperf($argsList) {
         try { $r = $out | ConvertFrom-Json } catch { }
         if ($r -and $r.end -and -not $r.error) { return $r }
         if ($try -lt 3) {
-            Say "  这一项没测到（服务端忙或连接被拒），等 3 秒自动重试（第 $($try + 1) 次）..."
+            Say "  没测到，3秒后重试..."
             Start-Sleep -Seconds 3
         } elseif ($r -and $r.error) {
-            Say "  这一项测不到，iperf3 报错：$($r.error)"
+            Say "  测不到：$($r.error)"
         }
     }
     return $null
 }
 
 # 3. UDP 双向
-Step 3 "UDP 双向真丢包（5Mbps，每向 10 秒）"
-Say "  测上行（本地 -> VPS）..."
+Step 3 "UDP丢包（5Mbps×10秒）上行..."
 $udpUp = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-t", "10")
-Say "  测下行（VPS -> 本地）..."
+Say "  下行..."
 $udpDown = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-t", "10", "-R")
 $udpUpLoss = $null; $udpDownLoss = $null
 if ($udpUp -and $null -ne $udpUp.end.sum.lost_percent) { $udpUpLoss = [math]::Round($udpUp.end.sum.lost_percent, 2); Say "  UDP 上行丢包：$udpUpLoss%" }
 if ($udpDown -and $null -ne $udpDown.end.sum.lost_percent) { $udpDownLoss = [math]::Round($udpDown.end.sum.lost_percent, 2); Say "  UDP 下行丢包：$udpDownLoss%" }
 if ($null -eq $udpUpLoss -and $null -eq $udpDownLoss) {
-    Say "UDP 测不通：请确认 VPS 端脚本已运行；系统防火墙脚本会自动放行，云厂商安全组若有请在控制台放行 UDP $Port。"
+    Say "  UDP测不通：确认VPS端在运行、安全组放行UDP $Port。"
 }
 
 # 4. TCP 双向
-Step 4 "TCP 双向重传率（限速 10Mbps，每向 10 秒）"
-Say "  测上行..."
+Step 4 "TCP速率/重传（10Mbps×10秒）上行..."
 # Windows 版 iperf3 不报发送端重传数，改读系统 TCP 计数器前后差值，实测真重传
 $tcpStatsBefore = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetTcpIPv4Statistics()
 $tcpUp = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-b", "10M", "-t", "10")
 $tcpStatsAfter = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetTcpIPv4Statistics()
 $script:TcpUpRetransDelta = $tcpStatsAfter.SegmentsRetransmitted - $tcpStatsBefore.SegmentsRetransmitted
-Say "  测下行..."
+Say "  下行..."
 $tcpDown = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-b", "10M", "-t", "10", "-R")
 function RetransRate($r) {
     if (-not $r) { return $null }
@@ -259,20 +220,17 @@ if ($null -eq $tcpUpRe -and $tcpUp -and $tcpUp.end.sum_sent.bytes -gt 0) {
 }
 $tcpUpMbps = TcpMbps $tcpUp; $tcpDownMbps = TcpMbps $tcpDown
 if ($null -ne $tcpUpMbps) {
-    if ($null -ne $tcpUpRe) { Say "  TCP 上行：$tcpUpMbps Mbps，重传率约 $tcpUpRe%"; Say "            （系统计数器实测，重传 $script:TcpUpRetransDelta 段）" }
-    else { Say "  TCP 上行：$tcpUpMbps Mbps" }
+    if ($null -ne $tcpUpRe) { Say "  TCP上行 $tcpUpMbps Mbps，重传约$tcpUpRe%（实测$script:TcpUpRetransDelta段）" }
+    else { Say "  TCP上行 $tcpUpMbps Mbps" }
 }
 if ($null -ne $tcpDownMbps) {
-    if ($null -ne $tcpDownRe) { Say "  TCP 下行：$tcpDownMbps Mbps，重传率约 $tcpDownRe%" }
-    else { Say "  TCP 下行：$tcpDownMbps Mbps"; Say "            （下行重传不报，以速率达成判读）" }
+    if ($null -ne $tcpDownRe) { Say "  TCP下行 $tcpDownMbps Mbps，重传约$tcpDownRe%" }
+    else { Say "  TCP下行 $tcpDownMbps Mbps" }
 }
 
 # 回程命中：未传参则向导里问
 if ($ReturnHits -lt 0) {
-    Say ""
-    Say "------------------------------------------------"
-    Say "  回程命中数在 VPS 端窗口的菜单里看。"
-    $rh = Read-Host "  回程 $premiumName 命中数（0-5，没测直接回车）"
+    $rh = Read-Host "回程命中数（VPS端窗口看，0-5，没测回车）"
     if ($rh -match "^[0-5]$") { $ReturnHits = [int]$rh }
 }
 
@@ -346,60 +304,25 @@ if ($rateLo -lt 0) { $rateLo = 0 }
 $verdictShow = $verdict
 if (-not $evening -and $verdict -eq "适合") { $verdictShow = "勉强（非晚高峰，待复测）" }
 
-Say ""
 Say "================================================"
-Say "                  【测试结论】"
-Say "================================================"
-Say ""
-Say "  测试对象"
-Say "    $Region $Isp 宽带  ->  VPS $VpsIp"
-Say ""
+Say "结论：$verdictShow $score/9（$periodName）· $Region $Isp -> $VpsIp"
 if ($incomplete) {
-    Say "  结论：未测完"
-    Say "    UDP/TCP 有方向没测到，多半是："
-    Say "    · 云厂商安全组没放行 TCP+UDP $Port"
-    Say "    · 或 VPS 端脚本没在运行"
-    Say "    先放行端口、确认 VPS 端在运行，再重测。"
-    Say "    没测完的分数不作数。"
+    Say "未测完：确认VPS端在运行、安全组放行TCP+UDP $Port后重测。"
 } else {
-    Say "  结论：$verdictShow"
-    Say "    评分 $score/9 · $periodName测"
-    Say ""
-    Say "  预计昨日在线率"
-    Say "    约 $rateLo - $rateHi"
-    Say "    （估算参考区间，非官方承诺）"
-    if ($evening) { Say "    晚高峰实测估算，参考价值最高；"; Say "    真实值以第二天官方账为准。" }
-    else { Say "    非晚高峰测的，估算偏乐观、区间已放宽；"; Say "    晚高峰复测才准，评分打折看。" }
+    Say "预计昨日在线率：约 $rateLo-$rateHi（估算，非官方）"
+    if (-not $evening) { Say "非晚高峰，估算偏乐观，晚高峰必复测。" }
 }
-Say ""
-Say "  依据"
-foreach ($r in $reasons) { Say "    · $r" }
-Say ""
-Say "  提醒"
-Say "    · 本结论只对同地区、同运营商"
-Say "      （$Region $Isp）有参考，"
-Say "      换地区/换运营商要重测。"
-Say "    · 晚高峰（19:00-23:00）必测；"
-Say "      白天结果不能代替晚高峰，"
-Say "      晚高峰过关才算真过关。"
-if (-not $evening) { Say "    · 这是$periodName结果，评分与估算都打折看；"; Say "      晚高峰必须复测，两次都过才算适合。" }
-else { Say "    · 这是晚高峰时段结果，参考价值最高。" }
-Say ""
-Say "  下一步"
-if ($incomplete) { Say "    确认 VPS 端脚本在运行、云厂商安全组"; Say "    已放行 TCP+UDP $Port 后重测，"; Say "    别拿未测完的结果判断线路。" }
-elseif ($verdict -eq "适合") { Say "    线路可用。先月付跑几天看晚高峰稳定性，"; Say "    别一上来年付。" }
-elseif ($verdict -eq "勉强") { Say "    能用但有短板。晚高峰复测一次，再决定；"; Say "    优先换同商家其他区/其他 IP 段抽签。" }
-else { Say "    不建议用这台跑节点。"; Say "    换区、换 IP 段或换商家，重新测。" }
-Say "    测完回到 VPS 端菜单选 1 停用并删除"
-Say "    （临时装的会自动卸载），不用再复制命令。"
+foreach ($r in $reasons) { Say "· $r" }
 if (-not $incomplete) {
-    Say ""
-    Say "  贴回群里（第二天补上真实值，帮大家对照）"
-    Say "    地区运营商：$Region $Isp"
-    Say "    脚本评分：$verdictShow $score/9（$periodName）预计在线率约 $rateLo-$rateHi"
-    Say "    第二天真实在线率："
+    if ($verdict -eq "适合") { Say "下一步：可用，先月付看晚高峰稳定性。" }
+    elseif ($verdict -eq "勉强") { Say "下一步：晚高峰复测，或换区/换IP段抽签。" }
+    else { Say "下一步：不建议，换区/换IP段/换商家重测。" }
+    Say "贴回群里："
+    Say "地区运营商：$Region $Isp"
+    Say "脚本评分：$verdictShow $score/9（$periodName）预计在线率约 $rateLo-$rateHi"
+    Say "第二天真实在线率："
 }
-Say ""
+Say "测完回VPS端按Ctrl+C清理。"
 Say "================================================"
 } finally {
     Cleanup
