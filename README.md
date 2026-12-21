@@ -5,15 +5,21 @@
 
 ## 怎么用（两个动作）
 
-### 1. VPS 端（Ubuntu/Debian）
+### 1. VPS 端（按 VPS 系统选一条）
 
-SSH 登录 VPS，粘贴运行：
+Linux（Ubuntu/Debian）：SSH 登录 VPS，粘贴运行：
 
 ```bash
 bash <(curl -fsSL https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@main/vps-test-server.sh)
 ```
 
-iperf3 原本有就直接用；没有就临时 apt 安装，测完自动卸载。
+Windows：远程桌面登录 VPS，右键 PowerShell 选以管理员身份运行，粘贴运行：
+
+```powershell
+[Net.ServicePointManager]::SecurityProtocol='Tls12'; $f="$env:TEMP\vps-test-server.ps1"; iwr -UseBasicParsing https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@main/vps-test-server.ps1 -OutFile $f; powershell -ExecutionPolicy Bypass -File $f
+```
+
+iperf3 原本有就直接用；没有就临时安装/下载，测完自动卸载/删除。
 按提示可顺带测回程路由命中率（按你家运营商数对应精品段）。
 VPS 系统防火墙由脚本自动临时放行 TCP+UDP 15201，测完停用时自动恢复；阿里云/腾讯云等云厂商安全组在机器外面脚本够不着，若有安全组请在控制台放行 TCP+UDP 15201。
 
