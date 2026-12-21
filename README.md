@@ -22,7 +22,7 @@ curl.exe -s -o vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node
 
 ### 第二步：复制 VPS运行窗口显示的本地命令
 
-复制 VPS运行窗口显示的本地命令，粘到家里电脑的 PowerShell 里运行。
+复制 VPS运行窗口显示的本地命令。家里电脑右键 PowerShell，选以管理员身份运行，再粘贴运行。
 
 什么都不用填，等 1-2 分钟看结果。
 
