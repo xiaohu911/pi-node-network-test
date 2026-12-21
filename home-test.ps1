@@ -6,8 +6,7 @@ param(
     [int]$Port = 15201,
     [int]$ReturnHits = -1,   # 回程命中数 0-5，-1 表示未测
     [string]$Isp = "",       # 联通/电信/移动，留空自动识别
-    [string]$Region = "",    # 省市，留空自动识别/向导填写
-    [string]$WanIp = ""      # 路由器 WAN 口 IP，留空向导填写（判断无公网）
+    [string]$Region = ""     # 省市，留空自动识别（不再手动问）
 )
 $ErrorActionPreference = "Continue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -32,12 +31,12 @@ function Cleanup {
 Say "==============================================="
 Say " Pi节点VPS线路测试 - 本地端（免安装）"
 Say " 本脚本将做（只读测试；开代理时可选临时直连，测完自动恢复）："
-Say "  0. 识别你家运营商/地区，检测有没有公网 IP"
+Say "  0. 自动识别运营商/地区（不问省市、不查公网，没有公网一样测）"
 Say "  1. ping 参考延迟（只参考，不作判据）"
 Say "  2. 去程路由：按你家运营商看有没有进对应精品段"
 Say "  3. UDP 双向真丢包（限速短测）"
 Say "  4. TCP 双向重传率（限速短测）"
-Say "  5. 给出结论：适合 / 勉强 / 不适合"
+Say "  5. 给出结论：适合 / 勉强 / 不适合 + 预计昨日在线率区间（估算参考）"
 Say " iperf3 绿色版自动下载到临时目录，测完自动删除。"
 Say " 前提：VPS 端已运行测试脚本（Linux 或 Windows 版）"
 Say "==============================================="
@@ -95,7 +94,7 @@ try {
 } catch { }
 
 # ---------- 第 0 步：运营商/地区/公网检测 ----------
-Step 0 "识别运营商、地区与公网情况"
+Step 0 "自动识别运营商与地区"
 $exitIp = $null; $detectedIsp = ""; $detectedRegion = ""; $exitReliable = $false
 try {
     $info = Invoke-RestMethod -Uri "http://ip-api.com/json/?lang=zh-CN" -TimeoutSec 8
@@ -116,10 +115,7 @@ if (-not $Isp) {
     $Isp = switch ($sel) { "1" {"联通"} "2" {"电信"} "3" {"移动"} default {"其他"} }
 }
 if (-not $Region) { $Region = $detectedRegion }
-if (-not $Region) {
-    $Region = Read-Host "你家在哪个省市？（如：山东青岛，直接回车跳过）"
-    if (-not $Region) { $Region = "未填写" }
-}
+if (-not $Region) { $Region = "本地" }  # 自动定位不到就不问，运营商从出口/路由判
 # 按运营商定精品段标准
 $premiumName, $premiumPat = switch ($Isp) {
     "联通" { "联通 9929", "218\.105\." }
@@ -129,29 +125,6 @@ $premiumName, $premiumPat = switch ($Isp) {
 }
 Say "运营商：$Isp（精品段标准：$premiumName）  地区：$Region"
 if ($exitIp) { Say "宽带出口 IP：$exitIp" }
-
-# 无公网检测：路由器 WAN IP 与出口 IP 对比 / CGNAT 段
-if (-not $WanIp) {
-    Say "判断有没有公网 IP：请看路由器管理页的 WAN 口 IP（不是 192.168 开头那个）。"
-    $WanIp = Read-Host "路由器 WAN 口 IP 是多少？（不知道直接回车，脚本给手动判断方法）"
-}
-$publicVerdict = "未知"
-if ($WanIp) {
-    if ($WanIp -match "^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.") {
-        $publicVerdict = "无公网（CGNAT 大内网，WAN 是 100.64/10 段）"
-    } elseif ($WanIp -match "^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)") {
-        $publicVerdict = "无公网（WAN 是内网地址，前面还有一层 NAT）"
-    } elseif ($exitReliable -and $exitIp -and $WanIp -ne $exitIp) {
-        $publicVerdict = "大概率无公网（WAN IP 与出口 IP 不一致，运营商做了 NAT）"
-    } elseif (-not $exitReliable) {
-        $publicVerdict = "有公网 IP（WAN 是公网地址；出口识别被代理干扰，未做对比）"
-    } else {
-        $publicVerdict = "有公网 IP"
-    }
-} else {
-    Say "手动判断：路由器 WAN 口 IP 若是 100.64-100.127 开头，或和上面出口 IP 不一样，就是无公网（大内网）。"
-}
-Say "公网情况：$publicVerdict"
 
 # ---------- 免安装：自动下载 iperf3 绿色版到临时目录 ----------
 $Iperf3 = $null
@@ -181,9 +154,10 @@ if ($existing) {
 try {
 # 1. ping（参考）
 Step 1 "ping 参考延迟"
+$pingAvg = $null
 $ping = Test-Connection -ComputerName $VpsIp -Count 10 -ErrorAction SilentlyContinue
 if ($ping) {
-    $avg = [math]::Round(($ping | Measure-Object ResponseTime -Average).Average)
+    $avg = [math]::Round(($ping | Measure-Object ResponseTime -Average).Average); $pingAvg = $avg
     $loss = 100 - $ping.Count * 10
     Say "ping 平均 ${avg}ms，丢包 ${loss}%（只参考，ping 好看不代表线路适合）"
 } else {
@@ -274,7 +248,7 @@ if ($null -ne $tcpDownMbps) {
 
 # 回程命中：未传参则向导里问
 if ($ReturnHits -lt 0) {
-    $rh = Read-Host "VPS 端测的回程 $premiumName 命中数是多少？（0-5，没测直接回车）"
+    $rh = Read-Host "请去 VPS 端窗口看菜单里的回程结果：回程 $premiumName 命中数是多少？（0-5，在 VPS 端操作测的，没测直接回车）"
     if ($rh -match "^[0-5]$") { $ReturnHits = [int]$rh }
 }
 
@@ -305,7 +279,8 @@ if ($null -ne $tcpUpMbps -and $null -ne $tcpDownMbps) {
     }
 }
 $hour = (Get-Date).Hour
-$evening = ($hour -ge 19 -and $hour -le 23)
+$evening = ($hour -ge 19 -and $hour -lt 23)
+$periodName = if ($evening) { "晚高峰" } elseif ($hour -ge 23 -or $hour -lt 6) { "深夜" } else { "平常时段" }
 # UDP/TCP 任一方向没测到 = 没测完（多半防火墙没放行），不许给适合/勉强/不适合结论
 $incomplete = ($null -eq $udpUpLoss -or $null -eq $udpDownLoss -or $null -eq $tcpUpMbps -or $null -eq $tcpDownMbps)
 if ($incomplete) { $verdict = "未测完" }
@@ -313,24 +288,58 @@ elseif ($score -ge 7) { $verdict = "适合" }
 elseif ($score -ge 4) { $verdict = "勉强" }
 else { $verdict = "不适合" }
 
+
+# ---------- 在线率估算（参考区间，非官方） ----------
+# 依据：干净日实测基础扣约21-24分钟（台账观察，属猜想成分，故只给区间）；
+# UDP丢包伤隧道/心跳、TCP速率打折与重传伤同步、精品未命中伤去程/回程，
+# 按档位加扣分钟；ping只作小修正。非晚高峰测得偏乐观，区间放宽并下调。
+$dedLo = 21; $dedHi = 24
+if ($null -ne $worstUdp) {
+    if ($worstUdp -le 1) { $dedHi += 3 }
+    elseif ($worstUdp -le 5) { $dedLo += 5; $dedHi += 15 }
+    elseif ($worstUdp -le 10) { $dedLo += 15; $dedHi += 35 }
+    elseif ($worstUdp -le 30) { $dedLo += 40; $dedHi += 90 }
+    else { $dedLo += 90; $dedHi += 200 }
+}
+if ($null -ne $tcpUpMbps -and $null -ne $tcpDownMbps) {
+    $minTcp = [math]::Min($tcpUpMbps, $tcpDownMbps)
+    if ($minTcp -lt 5) { $dedLo += 15; $dedHi += 40 }
+    elseif ($minTcp -lt 8) { $dedLo += 3; $dedHi += 10 }
+    $worstRe = @($tcpUpRe, $tcpDownRe) | Where-Object { $null -ne $_ } | Measure-Object -Maximum | Select-Object -ExpandProperty Maximum
+    if ($null -ne $worstRe -and $worstRe -gt 5) { $dedLo += 15; $dedHi += 40 }
+    elseif ($null -ne $worstRe -and $worstRe -gt 1) { $dedLo += 3; $dedHi += 12 }
+}
+if (-not $premium) { $dedLo += 10; $dedHi += 25 }
+if ($ReturnHits -eq 0) { $dedLo += 5; $dedHi += 15 }
+elseif ($ReturnHits -ge 1 -and $ReturnHits -lt 3) { $dedLo += 3; $dedHi += 8 }
+if ($null -ne $pingAvg -and $pingAvg -gt 250) { $dedLo += 5; $dedHi += 12 }
+elseif ($null -ne $pingAvg -and $pingAvg -gt 200) { $dedLo += 2; $dedHi += 6 }
+if (-not $evening) { $dedHi += 15 }  # 非晚高峰偏乐观，下限放宽
+$rateHi = [math]::Round(100 - $dedLo / 14.4, 2)
+$rateLo = [math]::Round(100 - $dedHi / 14.4, 2)
+if ($rateLo -lt 0) { $rateLo = 0 }
+# 时段感知：非晚高峰不给满格结论，适合降为勉强（待晚高峰复测）
+$verdictShow = $verdict
+if (-not $evening -and $verdict -eq "适合") { $verdictShow = "勉强（非晚高峰，待复测）" }
+
 Say "==============================================="
 Say " 测试对象：$Region $Isp 宽带 -> VPS $VpsIp"
 if ($incomplete) {
     Say " 结论：未测完（UDP/TCP 有方向没测到，多半是云厂商安全组没放行 TCP+UDP $Port，或 VPS 端脚本没在运行）"
     Say "  先放行端口、确认 VPS 端脚本在运行，再重新测；没测完的分数不作数。"
 } else {
-    Say " 结论：$verdict（评分 $score/9）"
+    Say " 结论：$verdictShow（评分 $score/9，$periodName 测）"
 }
 foreach ($r in $reasons) { Say "  - $r" }
-Say " 公网情况：$publicVerdict"
-if ($publicVerdict -match "无公网") {
-    Say "  无公网不影响本次出站测试结论；但入站端口映射做不了，"
-    Say "  节点对外服务需靠中转隧道（如 frp），不能直连家宽端口。"
+if (-not $incomplete) {
+    Say " 预计昨日在线率：约 $rateLo - $rateHi（估算参考区间，非官方承诺）"
+    if ($evening) { Say "  晚高峰实测估算，参考价值最高；真实值以第二天官方账为准。" }
+    else { Say "  非晚高峰测的，估算偏乐观、区间已放宽；晚高峰复测才准，评分打折看。" }
 }
 Say " 本结论只对同地区、同运营商（$Region $Isp）有参考，换地区/换运营商要重测。"
 Say " 请分时段测试，晚高峰（19:00-23:00）必测；"
 Say "  白天结果不能代替晚高峰，晚高峰过关才算真过关。"
-if (-not $evening) { Say " 注意：这是白天结果，晚高峰（19:00-23:00）必须复测，两次都过才算适合。" }
+if (-not $evening) { Say " 注意：这是$periodName 结果，评分与估算都打折看，晚高峰（19:00-23:00）必须复测，两次都过才算适合。" }
 else { Say " 这是晚高峰时段结果，参考价值最高。" }
 Say " 下一步："
 if ($incomplete) { Say "  确认 VPS 端脚本在运行、云厂商安全组已放行 TCP+UDP $Port 后重测，别拿未测完的结果判断线路。" }
@@ -341,7 +350,7 @@ Say " 测完回到 VPS 端菜单选 1 停用并删除（临时装的会自动卸
 if (-not $incomplete) {
     Say " 愿意的话把下面三行贴回群里，第二天补上真实值就行（帮大家对照评分）："
     Say "  地区运营商：$Region $Isp"
-    Say "  脚本评分：$verdict $score/9"
+    Say "  脚本评分：$verdictShow $score/9（$periodName） 预计在线率约 $rateLo-$rateHi"
     Say "  第二天真实在线率："
 }
 Say "==============================================="
