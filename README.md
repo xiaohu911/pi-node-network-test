@@ -16,7 +16,7 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@mai
 Windows：远程桌面登录 VPS，右键 PowerShell 选以管理员身份运行，粘贴运行：
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol='Tls12'; $f="$env:TEMP\vps-test-server.ps1"; iwr -UseBasicParsing https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@main/vps-test-server.ps1 -OutFile $f; powershell -ExecutionPolicy Bypass -File $f
+curl.exe -o C:\Users\Administrator\vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@main/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File C:\Users\Administrator\vps-test-server.ps1
 ```
 
 iperf3 原本有就直接用；没有就临时安装/下载，测完自动卸载/删除。
@@ -37,7 +37,7 @@ VPS 系统防火墙由脚本自动临时放行 TCP+UDP 15201，测完停用时�
 打开 PowerShell，粘贴运行：
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol='Tls12'; $f="$env:TEMP\home-test.ps1"; iwr -UseBasicParsing https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@main/home-test.ps1 -OutFile $f; powershell -ExecutionPolicy Bypass -File $f
+curl.exe -o C:\Users\Administrator\home-test.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@main/home-test.ps1; powershell -ExecutionPolicy Bypass -File C:\Users\Administrator\home-test.ps1
 ```
 
 iperf3 绿色版自动下载到临时目录、测完自动删除，不用自备、不用安装。
