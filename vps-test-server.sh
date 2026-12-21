@@ -2,7 +2,7 @@
 # Pi节点VPS线路测试 - VPS 端（Ubuntu / Debian 通用，免安装残留）
 # 用法：见 README 一行命令。启动后按顺序向导走，不用选菜单：
 #       自动起测试服务 -> 去本地跑本地端 -> 自动拿来源 IP 测回程 -> 保持运行。
-#       测完按 Ctrl+C，或等 30 分钟自动停，临时装的工具和防火墙规则一并清理。
+#       测完按 Ctrl+C 选工具去留（默认保留免重装），或等 30 分钟自动停；防火墙规则一并恢复。
 set -u
 PORT="${PORT:-15201}"
 PIDFILE="/tmp/vps-line-test-iperf3.pid"
@@ -87,25 +87,35 @@ stop_service() {
   close_firewall
 }
 
-# 全部清理：停服务、恢复防火墙、卸载临时装的工具（只跑一次）
+# 全部清理：停服务、恢复防火墙；工具去留由用户选（$1=ask 问，默认保留免重装）
 cleanup_all() {
   [ "$CLEANED" -eq 1 ] && return 0
   CLEANED=1
   stop_service
-  if [ -f "$MARKER" ]; then
-    echo "卸载临时iperf3..."
-    sudo_cmd apt-get remove -y -qq iperf3 >/dev/null 2>&1 || echo "卸载失败：apt remove iperf3"
-    rm -f "$MARKER"
+  local choice="1"
+  if [ "${1:-}" = "ask" ] && { [ -f "$MARKER" ] || [ -f "$TR_MARKER" ]; } && [ -r /dev/tty ]; then
+    printf "工具去留？1) 保留工具并停止（下次免下载，回车默认） 2) 删除工具并停止: " > /dev/tty
+    read -r choice < /dev/tty || choice="1"
   fi
-  if [ -f "$TR_MARKER" ]; then
-    sudo_cmd apt-get remove -y -qq traceroute >/dev/null 2>&1
-    rm -f "$TR_MARKER"
+  if [ "$choice" = "2" ]; then
+    if [ -f "$MARKER" ]; then
+      echo "卸载临时iperf3..."
+      sudo_cmd apt-get remove -y -qq iperf3 >/dev/null 2>&1 || echo "卸载失败：apt remove iperf3"
+      rm -f "$MARKER"
+    fi
+    if [ -f "$TR_MARKER" ]; then
+      sudo_cmd apt-get remove -y -qq traceroute >/dev/null 2>&1
+      rm -f "$TR_MARKER"
+    fi
+    echo "工具已删除。"
+  elif [ -f "$MARKER" ] || [ -f "$TR_MARKER" ]; then
+    echo "工具保留，下次免下载。"
   fi
   rm -f "$LOG"
   echo "清理完成。"
 }
 
-if [ "${1:-}" = "stop" ]; then cleanup_all; exit 0; fi
+if [ "${1:-}" = "stop" ]; then cleanup_all ask; exit 0; fi
 
 ensure_iperf3() {
   if ! command -v iperf3 >/dev/null 2>&1; then
@@ -200,11 +210,11 @@ open_firewall
 if ! start_server; then close_firewall; exit 1; fi
 
 # Ctrl+C / 关窗口 / 被终止：连服务带清理一起做
-trap 'cleanup_all; exit 0' HUP INT TERM
+trap 'cleanup_all ask; exit 0' HUP INT TERM
 
 VPS_IP="$(curl -4 -s -m 5 https://api.ipify.org || hostname -I | awk '{print $1}')"
 printf "去本地跑本地端，VPS IP填：%s%s%s，端口：%s\n" "$C_IP" "$VPS_IP" "$C_OFF" "$PORT"
-echo "等本地端连接，自动测回程...（测完按Ctrl+C清理，30分钟自动停）"
+echo "等本地端连接，自动测回程...（测完按Ctrl+C，30分钟自动停）"
 
 # 等本地端连进来，自动拿来源 IP 测回程；保持运行到超时或 Ctrl+C
 RETURN_DONE=0
@@ -213,8 +223,8 @@ while [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; do
     PEER="$(peer_ip)"
     if echo "$PEER" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
       RETURN_DONE=1
+      echo "运行中，测完按Ctrl+C（30分钟自动停）。"
       test_return_auto "$PEER"
-      echo "运行中，测完按Ctrl+C清理（30分钟自动停）。"
     fi
   fi
   sleep 2

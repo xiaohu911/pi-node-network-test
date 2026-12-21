@@ -1,7 +1,7 @@
 ﻿# Pi节点VPS线路测试 - VPS 端（Windows 版，免安装残留）
 # 用法：见 README 一行命令。启动后按顺序向导走，不用选菜单：
 #       自动起测试服务 -> 去本地跑本地端 -> 自动拿来源 IP 测回程 -> 保持运行。
-#       测完按 Ctrl+C，或等 30 分钟自动停，临时下载的工具和防火墙规则一并清理。
+#       测完按 Ctrl+C 选工具去留（默认保留免重下），或等 30 分钟自动停；防火墙规则一并恢复。
 param(
     [int]$Port = 15201
 )
@@ -63,10 +63,11 @@ function Cleanup-All {
     $script:Cleaned = $true
     Stop-Server
     if ($script:Downloaded -and (Test-Path $script:TmpDir)) {
-        Remove-Item -Recurse -Force $script:TmpDir -ErrorAction SilentlyContinue
-        
-    } else {
-        
+        $choice = Read-Host "工具去留？1) 保留工具并停止（下次免下载，回车默认） 2) 删除工具并停止"
+        if ($choice -eq "2") {
+            Remove-Item -Recurse -Force $script:TmpDir -ErrorAction SilentlyContinue
+            Say "工具已删除。"
+        } else { Say "工具保留，下次免下载。" }
     }
     Say "清理完成。"
 }
@@ -75,7 +76,13 @@ function Ensure-Iperf3 {
     $existing = Get-Command iperf3 -ErrorAction SilentlyContinue
     if ($existing) {
         $script:Iperf3 = $existing.Source
-        
+        return $true
+    }
+    $cachedExe = $null
+    if (Test-Path $script:TmpDir) { $cachedExe = Get-ChildItem -Recurse $script:TmpDir -Filter iperf3.exe -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    if ($cachedExe) {
+        $script:Iperf3 = $cachedExe.FullName; $script:Downloaded = $true
+        Say "复用已下载iperf3，免下载。"
         return $true
     }
     Say "临时下载iperf3..."
@@ -177,7 +184,7 @@ if (-not $vpsIp) {
 Write-Host "去本地跑本地端，VPS IP填：" -NoNewline; Write-Host $vpsIp -ForegroundColor Green -NoNewline; Write-Host "，端口：$Port"
 
 try {
-    Say "等本地端连接，自动测回程...（测完按Ctrl+C清理，30分钟自动停）"
+    Say "等本地端连接，自动测回程...（测完按Ctrl+C，30分钟自动停）"
     $deadline = (Get-Date).AddSeconds(1800)
     $returnDone = $false
     while ((Get-Date) -lt $deadline) {
@@ -187,8 +194,8 @@ try {
             $peer = Get-PeerIp
             if ($peer -match '^(\d{1,3}\.){3}\d{1,3}$') {
                 $returnDone = $true
+                Say "运行中，测完按Ctrl+C（30分钟自动停）。"
                 Test-ReturnAuto $peer
-                Say "运行中，测完按Ctrl+C清理（30分钟自动停）。"
             }
         }
         Start-Sleep -Seconds 2

@@ -1,6 +1,6 @@
 ﻿# Pi节点VPS线路测试 - 本地端（Windows PowerShell，免安装）
 # 用法：打开 PowerShell，粘贴运行本脚本，按中文提示一步步来。
-# 免安装：iperf3 绿色版自动下载到临时目录，测完自动删除；不改设置、不装自启。
+# 免安装：iperf3 绿色版下载到临时目录复用，测完可选删除/保留；不改设置、不装自启。
 param(
     [string]$VpsIp = "",
     [int]$Port = 15201,
@@ -10,7 +10,8 @@ param(
 )
 $ErrorActionPreference = "Continue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$script:TmpDir = $null
+$script:TmpDir = Join-Path $env:TEMP "vps-line-test"
+$script:ToolCached = $false
 $script:RouteAdded = $false
 $script:RouteVpsIp = ""
 $script:RouteGateway = ""
@@ -21,7 +22,7 @@ function GoodColor($v,$g,$y) { if ($null -eq $v) { "Gray" } elseif ($v -ge $g) {
 function BadColor($v,$g,$y) { if ($null -eq $v) { "Gray" } elseif ($v -le $g) { "Green" } elseif ($v -le $y) { "Yellow" } else { "Red" } }
 function SaySeg($segs) { foreach ($seg in $segs) { Write-Host $seg[0] -ForegroundColor $seg[1] -NoNewline }; Write-Host "" }
 function Step($n, $t) { Write-Host "[$n] $t" -ForegroundColor Cyan }
-function Cleanup {
+function Cleanup([bool]$RemoveTool = $false) {
     foreach ($ip in @($script:ExitRouteIps)) {
         if ($ip) { route delete $ip 2>$null | Out-Null }
     }
@@ -31,13 +32,13 @@ function Cleanup {
         $script:RouteAdded = $false
         
     }
-    if ($script:TmpDir -and (Test-Path $script:TmpDir)) {
+    if ($RemoveTool -and $script:ToolCached -and $script:TmpDir -and (Test-Path $script:TmpDir)) {
         Remove-Item -Recurse -Force $script:TmpDir -ErrorAction SilentlyContinue
-        
+        Say "工具已删除。"
     }
 }
 
-Write-Host "Pi节点VPS线路测试 · 本地端（免安装，测完自动清理）" -ForegroundColor Cyan
+Write-Host "Pi节点VPS线路测试 · 本地端（免安装）" -ForegroundColor Cyan
 
 function Test-Ipv4($ip) {
     if ($ip -notmatch "^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$") { return $false }
@@ -46,7 +47,7 @@ function Test-Ipv4($ip) {
 }
 while (-not (Test-Ipv4 $VpsIp)) {
     if ($VpsIp) { Say "VPS 公网 IP 格式不对：$VpsIp，请重新输入（例：1.2.3.4）。" }
-    $VpsIp = Read-Host "请输入 VPS 的公网 IP 地址（商家面板里看，手动填）"
+    $VpsIp = Read-Host "看 VPS 端窗口显示的 IP，填进来"
     if (-not $VpsIp) { Say "没输入 IP，已退出。"; exit 1 }
     $VpsIp = $VpsIp.Trim()
 }
@@ -178,20 +179,23 @@ try {
 # ---------- 免安装：自动下载 iperf3 绿色版到临时目录 ----------
 $Iperf3 = $null
 $existing = Get-Command iperf3 -ErrorAction SilentlyContinue
+$cachedExe = $null
+if (Test-Path $script:TmpDir) { $cachedExe = Get-ChildItem -Recurse $script:TmpDir -Filter iperf3.exe -ErrorAction SilentlyContinue | Select-Object -First 1 }
 if ($existing) {
     $Iperf3 = $existing.Source
-    
+} elseif ($cachedExe) {
+    $Iperf3 = $cachedExe.FullName; $script:ToolCached = $true
+    Say "复用已下载iperf3，免下载。"
 } else {
     Say "下载iperf3..."
     try {
-        $script:TmpDir = Join-Path $env:TEMP ("vps-line-test-" + [guid]::NewGuid().ToString("N").Substring(0,8))
         New-Item -ItemType Directory -Force $script:TmpDir | Out-Null
         $zip = Join-Path $script:TmpDir "iperf3.zip"
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         Invoke-WebRequest -Uri "https://iperf.fr/download/windows/iperf-3.1.3-win64.zip" -OutFile $zip -TimeoutSec 60 -UseBasicParsing
         Expand-Archive -Path $zip -DestinationPath $script:TmpDir -Force
         $exe = Get-ChildItem -Recurse $script:TmpDir -Filter iperf3.exe | Select-Object -First 1
-        if ($exe) { $Iperf3 = $exe.FullName }
+        if ($exe) { $Iperf3 = $exe.FullName; $script:ToolCached = $true }
     } catch { Say "自动下载失败：$($_.Exception.Message)" }
     if (-not $Iperf3) {
         Say "下载iperf3失败，检查网络后重试。"
@@ -316,19 +320,19 @@ if ($ReturnHits -ge 0) {
 } else { $reasons += "回程未测（VPS 端脚本里可测）" }
 $worstUdp = @($udpUpLoss, $udpDownLoss) | Where-Object { $null -ne $_ } | Measure-Object -Maximum | Select-Object -ExpandProperty Maximum
 if ($null -ne $worstUdp) {
-    if ($worstUdp -le 1) { $score += 3; $reasons += "UDP 双向丢包均 ≤1%（实测上行$udpUpLoss% 下行$udpDownLoss%）" }
-    elseif ($worstUdp -le 5) { $score += 1; $reasons += "UDP 丢包偏高（实测上行$udpUpLoss% 下行$udpDownLoss%）" }
-    else { $reasons += "UDP 丢包太高（实测上行$udpUpLoss% 下行$udpDownLoss%）" }
+    if ($worstUdp -le 1) { $score += 3; $reasons += "UDP 丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）" }
+    elseif ($worstUdp -le 5) { $score += 1; $reasons += "UDP 丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）" }
+    else { $reasons += "UDP 丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）" }
 }
 if ($null -ne $tcpUpMbps -and $null -ne $tcpDownMbps) {
     $reOk = (($null -eq $tcpUpRe -or $tcpUpRe -le 1) -and ($null -eq $tcpDownRe -or $tcpDownRe -le 1))
     $reBad = (($null -ne $tcpUpRe -and $tcpUpRe -gt 5) -or ($null -ne $tcpDownRe -and $tcpDownRe -gt 5))
     if ($reOk -and $tcpUpMbps -ge 8 -and $tcpDownMbps -ge 8) {
-        $score += 2; $reasons += "TCP 双向速率达成（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps，目标 10 Mbps）"
+        $score += 2; $reasons += "TCP 传输速率（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）"
     } elseif (-not $reBad -and $tcpUpMbps -ge 5 -and $tcpDownMbps -ge 5) {
-        $score += 1; $reasons += "TCP 速率打折（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps，目标 10 Mbps）"
+        $score += 1; $reasons += "TCP 传输速率（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）"
     } else {
-        $reasons += "TCP 速率太低或重传太高（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）"
+        $reasons += "TCP 传输速率（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）"
     }
 }
 $hour = (Get-Date).Hour
@@ -376,11 +380,11 @@ $verdictShow = $verdict
 if (-not $evening -and $verdict -eq "适合") { $verdictShow = "勉强（非晚高峰，待复测）" }
 
 Say "================================================"
-SaySeg @(@("结论：","White"),@("$verdictShow $score/9",(GoodColor $score 7 4)),@("（$periodName）· $Region $Isp -> $VpsIp","White"))
 if ($incomplete) {
+    SaySeg @(@("脚本评分：","White"),@("$verdict $score/9",(GoodColor $score 7 4)),@("（$periodName）","White"))
     Say "未测完：确认VPS端在运行、安全组放行TCP+UDP $Port后重测。"
 } else {
-    SaySeg @(@("预计昨日在线率：约 ","White"),@("$rateLo-$rateHi",(GoodColor $rateLo 97.5 95)),@("（估算，非官方）","White"))
+    SaySeg @(@("脚本评分：","White"),@("$verdict $score/9",(GoodColor $score 7 4)),@("（$periodName）                 预计在线率约 ","White"),@("$rateLo-$rateHi",(GoodColor $rateLo 97.5 95)),@("（估算值）","White"))
     if (-not $evening) { Say "非晚高峰，估算偏乐观，晚高峰必复测。" }
 }
 foreach ($r in $reasons) { Say "· $r" }
@@ -390,11 +394,17 @@ if (-not $incomplete) {
     else { Say "下一步：不建议，换区/换IP段/换商家重测。" }
     Say "贴回群里："
     Say "地区运营商：$Region $Isp"
-    Say "脚本评分：$verdictShow $score/9（$periodName）预计在线率约 $rateLo-$rateHi"
+    Say "脚本评分：$verdict $score/9（$periodName）预计在线率约 $rateLo-$rateHi"
     Say "第二天真实在线率："
 }
-Say "测完回VPS端按Ctrl+C清理。"
+Say "测完回VPS端按Ctrl+C。"
 Say "================================================"
 } finally {
-    Cleanup
+    $removeTool = $false
+    if ($script:ToolCached) {
+        $choice = Read-Host "工具去留？1) 保留工具并停止（下次免下载，回车默认） 2) 删除工具并停止"
+        if ($choice -eq "2") { $removeTool = $true }
+        else { Say "工具保留，下次免下载。" }
+    }
+    Cleanup $removeTool
 }
