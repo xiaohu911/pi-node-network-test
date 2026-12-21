@@ -10,13 +10,13 @@
 Linux（Ubuntu/Debian）：SSH 登录 VPS，粘贴运行：
 
 ```bash
-bash <(curl -fsSL https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@57534d98e08dc3010907b11dbd11503bdbb52476/vps-test-server.sh)
+bash <(curl -fsSL https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@ef8034db957d756868e4efe7e471995e80356792/vps-test-server.sh)
 ```
 
 Windows：远程桌面登录 VPS，右键 PowerShell 选以管理员身份运行，粘贴运行：
 
 ```powershell
-curl.exe -o vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@57534d98e08dc3010907b11dbd11503bdbb52476/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File .\vps-test-server.ps1
+curl.exe -s -o vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@ef8034db957d756868e4efe7e471995e80356792/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File .\vps-test-server.ps1
 ```
 
 iperf3 原本有就直接用；没有就临时安装/下载，测完自动卸载/删除。
@@ -36,11 +36,11 @@ VPS 系统防火墙由脚本自动临时放行 TCP+UDP 15201，测完自动恢�
 打开 PowerShell，粘贴运行：
 
 ```powershell
-curl.exe -o home-test.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@57534d98e08dc3010907b11dbd11503bdbb52476/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\home-test.ps1
+curl.exe -s -o home-test.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@ef8034db957d756868e4efe7e471995e80356792/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\home-test.ps1
 ```
 
 iperf3 绿色版自动下载到临时目录、测完自动删除，不用自备、不用安装。
-按中文提示输入 VPS IP，一步步自动测完出结论。开着代理/VPN 全隧道时脚本会检测并询问：选加临时直连（需管理员 PowerShell）就绕过代理真测、测完自动删除恢复；选不加则照常测但成绩可能不准。
+按中文提示输入 VPS IP、再填回程命中数，之后全自动测完出结论。开着代理/VPN 全隧道时脚本会检测并询问：选加临时直连（需管理员 PowerShell）就绕过代理真测、测完自动删除恢复；选不加则照常测但成绩可能不准。
 
 > 上面用的是 jsDelivr CDN，国内一般能打开。若下载失败，把链接里的
 > `cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@main`
