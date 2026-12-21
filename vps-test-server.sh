@@ -138,7 +138,7 @@ start_server() {
     else
       echo "端口 $PORT 被其他程序占用，本脚本无法自动处理。"
       echo "请先停掉占用该端口的程序后重跑本脚本，或联系懂行的人帮忙。"
-      exit 1
+      return 1
     fi
   fi
   # 测试端口对公网开放、无口令，30 分钟自动停，防止忘了关被人蹭带宽
@@ -153,7 +153,7 @@ start_server() {
     echo "测试服务已启动，端口 $PORT（30 分钟后自动停）。"
   else
     echo "启动失败，看日志：cat $LOG"
-    exit 1
+    return 1
   fi
 }
 
@@ -208,9 +208,9 @@ echo "==============================================="
 
 ensure_iperf3
 open_firewall
-start_server
+if ! start_server; then close_firewall; exit 1; fi
 
-VPS_IP="$(curl -s -m 5 https://api.ipify.org || hostname -I | awk '{print $1}')"
+VPS_IP="$(curl -4 -s -m 5 https://api.ipify.org || hostname -I | awk '{print $1}')"
 echo ""
 echo ">>> 现在去本地电脑打开 PowerShell，运行本地端脚本，"
 echo ">>> 提示输入 VPS IP 时填：$VPS_IP   端口填：$PORT"

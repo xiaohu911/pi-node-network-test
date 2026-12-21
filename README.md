@@ -16,7 +16,7 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@mai
 Windows：远程桌面登录 VPS，右键 PowerShell 选以管理员身份运行，粘贴运行：
 
 ```powershell
-curl.exe -o C:\Users\Administrator\vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@main/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File C:\Users\Administrator\vps-test-server.ps1
+curl.exe -o vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@main/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File .\vps-test-server.ps1
 ```
 
 iperf3 原本有就直接用；没有就临时安装/下载，测完自动卸载/删除。
@@ -37,7 +37,7 @@ VPS 系统防火墙由脚本自动临时放行 TCP+UDP 15201，测完停用时�
 打开 PowerShell，粘贴运行：
 
 ```powershell
-curl.exe -o C:\Users\Administrator\home-test.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@main/home-test.ps1; powershell -ExecutionPolicy Bypass -File C:\Users\Administrator\home-test.ps1
+curl.exe -o home-test.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@main/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\home-test.ps1
 ```
 
 iperf3 绿色版自动下载到临时目录、测完自动删除，不用自备、不用安装。
@@ -57,12 +57,12 @@ iperf3 绿色版自动下载到临时目录、测完自动删除，不用自备�
 - 去程路由精品段识别（按上面运营商标准）
 - 回程 5 次 traceroute 精品命中率（混合池按流抽签，测一次会误判）
 - UDP 双向真丢包（5Mbps × 10 秒/向）
-- TCP 双向重传率（限速 10Mbps × 10 秒/向）
+- TCP 双向速率达成 + 重传率（限速 10Mbps × 10 秒/向；上行重传读 Windows 系统计数器实测）
 - ping 只作参考，不作判据
 
 ## 判读
 
-评分 /9：去程精品 2 分、回程命中 2 分、UDP 丢包 3 分、TCP 重传 2 分。
+评分 /9：去程精品 2 分、回程命中 2 分、UDP 丢包 3 分、TCP 速率达成与重传 2 分。
 ≥7 适合，4–6 勉强，<4 不适合。白天结果必须晚高峰（19:00–23:00）复测。
 
 报告里固定提醒：分时段测试、晚高峰必测，白天结果不能代替晚高峰。
@@ -78,7 +78,7 @@ iperf3 绿色版自动下载到临时目录、测完自动删除，不用自备�
 - 精品段识别靠特征 IP 段，商家路由多变，识别不到不等于一定没有，以 UDP/TCP 实测为准。
 - 运营商/地区自动识别走出口 IP 查询（ip-api.com），开代理/VPN 时会识别错，脚本会提醒关代理或手动填。
 - 无公网判断需要用户看一眼路由器 WAN IP 填入；拿不到时脚本给手动判断方法。
-- TCP 下行重传率由客户端 JSON 近似推算。
+- TCP 上行重传读 Windows 系统计数器差值（含测试窗口内本机其他流量，约数）；下行重传由 VPS 端统计，Windows 版 VPS 不报时以速率达成判读。
 - 单次测试是快照；线路按时段波动，晚高峰复测不可省。
 
 ## 交流群

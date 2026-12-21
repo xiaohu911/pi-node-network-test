@@ -161,9 +161,12 @@ if (-not (Test-Admin)) {
 if (-not (Ensure-Iperf3)) { exit 1 }
 Open-Firewall
 if (-not (Start-Server)) { Close-Firewall; exit 1 }
+# 30 分钟自动停的分离定时进程：不管用户停在菜单还是选 4 退出，到期都停服务删规则
+$timerCmd = "Start-Sleep -Seconds 1800; Stop-Process -Id $script:ServerPid -Force -ErrorAction SilentlyContinue; netsh advfirewall firewall delete rule name=`"$RuleTcp`" | Out-Null; netsh advfirewall firewall delete rule name=`"$RuleUdp`" | Out-Null"
+Start-Process -FilePath "powershell" -ArgumentList "-NoProfile", "-WindowStyle", "Hidden", "-Command", $timerCmd -WindowStyle Hidden | Out-Null
 
 $vpsIp = $null
-try { $vpsIp = (Invoke-RestMethod -Uri "https://api.ipify.org" -TimeoutSec 5).Trim() } catch { }
+try { $vpsIp = (Invoke-RestMethod -Uri "https://api4.ipify.org" -TimeoutSec 5).Trim() } catch { }
 if (-not $vpsIp) {
     $vpsIp = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
         Where-Object { $_.IPAddress -notlike "169.254.*" -and $_.IPAddress -ne "127.0.0.1" } |
@@ -191,9 +194,6 @@ while ($true) {
         "3" { Test-Return }
         "4" {
             Say "已退出菜单，测试服务继续运行，30 分钟后自动停、临时防火墙规则自动删除。"
-            # 分离的定时清理进程：窗口关掉也照常执行
-            $cmd = "Start-Sleep -Seconds 1800; Stop-Process -Id $script:ServerPid -Force -ErrorAction SilentlyContinue; netsh advfirewall firewall delete rule name=`"$RuleTcp`" | Out-Null; netsh advfirewall firewall delete rule name=`"$RuleUdp`" | Out-Null"
-            Start-Process -FilePath "powershell" -ArgumentList "-NoProfile", "-WindowStyle", "Hidden", "-Command", $cmd -WindowStyle Hidden | Out-Null
             break
         }
         default { Say "没看懂，请输入 1、2、3 或 4。" }

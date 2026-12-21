@@ -32,7 +32,7 @@ Say "  3. UDP 双向真丢包（限速短测）"
 Say "  4. TCP 双向重传率（限速短测）"
 Say "  5. 给出结论：适合 / 勉强 / 不适合"
 Say " iperf3 绿色版自动下载到临时目录，测完自动删除。"
-Say " 前提：VPS 端已运行 vps-test-server.sh"
+Say " 前提：VPS 端已运行测试脚本（Linux 或 Windows 版）"
 Say "==============================================="
 
 if (-not $VpsIp) { $VpsIp = Read-Host "请输入 VPS 的 IP 地址" }
@@ -110,7 +110,7 @@ if ($existing) {
         New-Item -ItemType Directory -Force $script:TmpDir | Out-Null
         $zip = Join-Path $script:TmpDir "iperf3.zip"
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -Uri "https://iperf.fr/download/windows/iperf-3.1.3-win64.zip" -OutFile $zip -TimeoutSec 60
+        Invoke-WebRequest -Uri "https://iperf.fr/download/windows/iperf-3.1.3-win64.zip" -OutFile $zip -TimeoutSec 60 -UseBasicParsing
         Expand-Archive -Path $zip -DestinationPath $script:TmpDir -Force
         $exe = Get-ChildItem -Recurse $script:TmpDir -Filter iperf3.exe | Select-Object -First 1
         if ($exe) { $Iperf3 = $exe.FullName; Say "iperf3 绿色版就绪。" }
@@ -173,8 +173,8 @@ $udpUp = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-t", "10")
 Say "测下行（VPS -> 本地）..."
 $udpDown = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-t", "10", "-R")
 $udpUpLoss = $null; $udpDownLoss = $null
-if ($udpUp) { $udpUpLoss = [math]::Round($udpUp.end.sum.lost_percent, 2); Say "UDP 上行丢包：$udpUpLoss%" }
-if ($udpDown) { $udpDownLoss = [math]::Round($udpDown.end.sum.lost_percent, 2); Say "UDP 下行丢包：$udpDownLoss%" }
+if ($udpUp -and $null -ne $udpUp.end.sum.lost_percent) { $udpUpLoss = [math]::Round($udpUp.end.sum.lost_percent, 2); Say "UDP 上行丢包：$udpUpLoss%" }
+if ($udpDown -and $null -ne $udpDown.end.sum.lost_percent) { $udpDownLoss = [math]::Round($udpDown.end.sum.lost_percent, 2); Say "UDP 下行丢包：$udpDownLoss%" }
 if ($null -eq $udpUpLoss -and $null -eq $udpDownLoss) {
     Say "UDP 测不通：请确认 VPS 端脚本已运行；系统防火墙脚本会自动放行，云厂商安全组若有请在控制台放行 UDP $Port。"
 }
