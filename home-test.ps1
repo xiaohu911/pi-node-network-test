@@ -120,7 +120,7 @@ try {
                 if ($blob -match "Unicom|China169|AS4837|AS9929|联通") { $detectedIsp = "联通" }
                 elseif ($blob -match "Telecom|Chinanet|AS4134|AS4809|电信") { $detectedIsp = "电信" }
                 elseif ($blob -match "Mobile|CMCC|AS9808|AS56040|移动") { $detectedIsp = "移动" }
-                $detectedRegion = "$($info.regionName) $($info.city)".Trim(); $exitReliable = $true
+                $detectedRegion = ("$($info.regionName)$($info.city)" -replace "省|市","").Trim(); $script:DetectedCity = ("$($info.city)" -replace "市","").Trim(); $exitReliable = $true
             }
         }
     } finally {
@@ -160,7 +160,8 @@ $premiumName, $premiumPat = switch ($Isp) {
 $ispFull = switch ($Isp) { "电信" {"中国电信"} "联通" {"中国联通"} "移动" {"中国移动"} default {$Isp} }
 $premiumFull = switch ($Isp) { "电信" {"中国电信 CN2"} "联通" {"中国联通 9929"} "移动" {"中国移动 CMIN2"} default {$premiumName} }
 $premium = ($script:TraceOut -match $premiumPat)
-SaySeg @(@("  运营商 ","White"),@($ispFull,"Green"),@("                路由去程  ","White"),@($premiumFull,$(if ($premium) {"Green"} else {"Red"})))
+$ispShow = if ($script:DetectedCity) { "$($script:DetectedCity)$Isp" } else { $Isp }
+SaySeg @(@("  运营商 ","White"),@($ispShow,"Green"),@("                路由去程  ","White"),@($premiumFull,$(if ($premium) {"Green"} else {"Red"})))
 
 # 连不上 VPS 才提示先开 VPS 端
 try {
