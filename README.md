@@ -4,15 +4,15 @@
 
 ## 怎么测
 
-### 第一步：VPS 上运行
+### 第一步：先在 VPS 上运行
 
-Linux 系统，登录 VPS 后粘贴这一条：
+VPS 是 Linux 系统，登录 VPS 后粘贴这一条：
 
 ```bash
 bash <(curl -fsSL https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@ac5c8d748a64da3fbb39f126cb0a285f3cbe1f96/vps-test-server.sh)
 ```
 
-Windows 系统，右键 PowerShell，选以管理员身份运行，再粘贴这一条：
+VPS 是 Windows 系统，在 VPS 上右键 PowerShell，选以管理员身份运行，再粘贴这一条（这条是 VPS 端的，不是家里电脑的）：
 
 ```powershell
 curl.exe -s -o vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@ac5c8d748a64da3fbb39f126cb0a285f3cbe1f96/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File .\vps-test-server.ps1
@@ -20,7 +20,7 @@ curl.exe -s -o vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node
 
 如果云平台有安全组，去控制台放行 TCP+UDP 15201 端口。
 
-### 第二步：家里电脑上运行
+### 第二步：复制 VPS运行窗口显示的本地命令
 
 复制 VPS运行窗口显示的本地命令，粘到家里电脑的 PowerShell 里运行。
 
