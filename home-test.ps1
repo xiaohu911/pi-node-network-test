@@ -188,12 +188,25 @@ $tcpDown = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-b", "10M", "-t", "10", "-R")
 function RetransRate($r) {
     if (-not $r) { return $null }
     $sent = $r.end.sum_sent; if (-not $sent) { return $null }
+    # Windows 版 iperf3 不报发送端重传数，字段缺失时返回空，绝不拿 0 冒充
+    if ($null -eq $sent.retransmits) { return $null }
     $pkts = [math]::Max(1, $sent.bytes / 1460)
     return [math]::Round(100 * $sent.retransmits / $pkts, 2)
 }
+function TcpMbps($r) {
+    if (-not $r -or -not $r.end.sum_received) { return $null }
+    return [math]::Round($r.end.sum_received.bits_per_second / 1000000, 1)
+}
 $tcpUpRe = RetransRate $tcpUp; $tcpDownRe = RetransRate $tcpDown
-if ($null -ne $tcpUpRe) { Say "TCP 上行重传率约：$tcpUpRe%" }
-if ($null -ne $tcpDownRe) { Say "TCP 下行重传率约：$tcpDownRe%（下行重传由 VPS 端统计，此为近似）" }
+$tcpUpMbps = TcpMbps $tcpUp; $tcpDownMbps = TcpMbps $tcpDown
+if ($null -ne $tcpUpMbps) {
+    if ($null -ne $tcpUpRe) { Say "TCP 上行：实际速率 $tcpUpMbps Mbps，重传率约 $tcpUpRe%" }
+    else { Say "TCP 上行：实际速率 $tcpUpMbps Mbps（Windows 版 iperf3 不报上行重传，以速率达成判读）" }
+}
+if ($null -ne $tcpDownMbps) {
+    if ($null -ne $tcpDownRe) { Say "TCP 下行：实际速率 $tcpDownMbps Mbps，重传率约 $tcpDownRe%" }
+    else { Say "TCP 下行：实际速率 $tcpDownMbps Mbps（VPS 端不报下行重传，以速率达成判读）" }
+}
 
 # 回程命中：未传参则向导里问
 if ($ReturnHits -lt 0) {
@@ -216,16 +229,21 @@ if ($null -ne $worstUdp) {
     elseif ($worstUdp -le 5) { $score += 1; $reasons += "UDP 丢包偏高（实测上行$udpUpLoss% 下行$udpDownLoss%）" }
     else { $reasons += "UDP 丢包太高（实测上行$udpUpLoss% 下行$udpDownLoss%）" }
 }
-$worstTcp = @($tcpUpRe, $tcpDownRe) | Where-Object { $null -ne $_ } | Measure-Object -Maximum | Select-Object -ExpandProperty Maximum
-if ($null -ne $worstTcp) {
-    if ($worstTcp -le 1) { $score += 2; $reasons += "TCP 双向重传率均 ≤1%（实测上行$tcpUpRe% 下行$tcpDownRe%）" }
-    elseif ($worstTcp -le 5) { $score += 1; $reasons += "TCP 重传偏高（实测上行$tcpUpRe% 下行$tcpDownRe%）" }
-    else { $reasons += "TCP 重传太高（实测上行$tcpUpRe% 下行$tcpDownRe%）" }
+if ($null -ne $tcpUpMbps -and $null -ne $tcpDownMbps) {
+    $reOk = (($null -eq $tcpUpRe -or $tcpUpRe -le 1) -and ($null -eq $tcpDownRe -or $tcpDownRe -le 1))
+    $reBad = (($null -ne $tcpUpRe -and $tcpUpRe -gt 5) -or ($null -ne $tcpDownRe -and $tcpDownRe -gt 5))
+    if ($reOk -and $tcpUpMbps -ge 8 -and $tcpDownMbps -ge 8) {
+        $score += 2; $reasons += "TCP 双向速率达成（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps，目标 10 Mbps）"
+    } elseif (-not $reBad -and $tcpUpMbps -ge 5 -and $tcpDownMbps -ge 5) {
+        $score += 1; $reasons += "TCP 速率打折（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps，目标 10 Mbps）"
+    } else {
+        $reasons += "TCP 速率太低或重传太高（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）"
+    }
 }
 $hour = (Get-Date).Hour
 $evening = ($hour -ge 19 -and $hour -le 23)
 # UDP/TCP 任一方向没测到 = 没测完（多半防火墙没放行），不许给适合/勉强/不适合结论
-$incomplete = ($null -eq $udpUpLoss -or $null -eq $udpDownLoss -or $null -eq $tcpUpRe -or $null -eq $tcpDownRe)
+$incomplete = ($null -eq $udpUpLoss -or $null -eq $udpDownLoss -or $null -eq $tcpUpMbps -or $null -eq $tcpDownMbps)
 if ($incomplete) { $verdict = "未测完" }
 elseif ($score -ge 7) { $verdict = "适合" }
 elseif ($score -ge 4) { $verdict = "勉强" }

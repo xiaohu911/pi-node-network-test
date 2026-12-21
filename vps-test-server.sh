@@ -113,7 +113,7 @@ if [ "${1:-}" = "stop" ]; then cleanup_all; exit 0; fi
 ensure_iperf3() {
   if ! command -v iperf3 >/dev/null 2>&1; then
     echo "未找到 iperf3，正在临时安装（需要 root 或 sudo，菜单选 1 时自动卸载）..."
-    if sudo_cmd apt-get update -qq && sudo_cmd apt-get install -y -qq iperf3; then
+    if sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq iperf3; then
       touch "$MARKER"
     else
       echo "安装失败：请确认系统是 Ubuntu/Debian 且网络正常后重试。"
@@ -174,7 +174,7 @@ test_return() {
   # 精简镜像常没装 traceroute：没有就临时装（菜单选 1 自动卸载），装不上就明说未测，绝不报 0/5 误判
   if ! command -v traceroute >/dev/null 2>&1 && ! command -v tracepath >/dev/null 2>&1; then
     echo "系统没装路由追踪工具，正在临时安装 traceroute（菜单选 1 时自动卸载）..."
-    if sudo_cmd apt-get update -qq && sudo_cmd apt-get install -y -qq traceroute; then
+    if sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq traceroute; then
       touch "$TR_MARKER"
     fi
   fi
