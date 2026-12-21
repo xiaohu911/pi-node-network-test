@@ -10,13 +10,13 @@
 Linux（Ubuntu/Debian）：SSH 登录 VPS，粘贴运行：
 
 ```bash
-bash <(curl -fsSL https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@8c84e3a2fdcc4855f8c7ca47a38851290e6b5ee2/vps-test-server.sh)
+bash <(curl -fsSL https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@ac5c8d748a64da3fbb39f126cb0a285f3cbe1f96/vps-test-server.sh)
 ```
 
 Windows：远程桌面登录 VPS，右键 PowerShell 选以管理员身份运行，粘贴运行：
 
 ```powershell
-curl.exe -s -o vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@8c84e3a2fdcc4855f8c7ca47a38851290e6b5ee2/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File .\vps-test-server.ps1
+curl.exe -s -o vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@ac5c8d748a64da3fbb39f126cb0a285f3cbe1f96/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File .\vps-test-server.ps1
 ```
 
 iperf3 原本有就直接用；没有就临时安装/下载，测完自动卸载/删除。
@@ -36,7 +36,7 @@ VPS 系统防火墙由脚本自动临时放行 TCP+UDP 15201，测完自动恢�
 打开 PowerShell，粘贴运行：
 
 ```powershell
-curl.exe -s -o home-test.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@8c84e3a2fdcc4855f8c7ca47a38851290e6b5ee2/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\home-test.ps1
+curl.exe -s -o home-test.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@ac5c8d748a64da3fbb39f126cb0a285f3cbe1f96/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\home-test.ps1
 ```
 
 iperf3 绿色版自动下载到临时目录、测完自动删除，不用自备、不用安装。
