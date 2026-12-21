@@ -223,8 +223,10 @@ $premiumName, $premiumPat = switch ($Isp) {
 $ispFull = switch ($Isp) { "电信" {"中国电信"} "联通" {"中国联通"} "移动" {"中国移动"} default {$Isp} }
 $premiumFull = switch ($Isp) { "电信" {"中国电信 CN2"} "联通" {"中国联通 9929"} "移动" {"中国移动 CMIN2"} default {$premiumName} }
 $premium = ($script:TraceOut -match $premiumPat)
+$routeKnown = ($script:TraceOut -match "\d+\.\d+\.\d+\.\d+")
 $ispShow = if ($script:DetectedCity) { "$($script:DetectedCity)$Isp" } else { $Isp }
-SaySeg @(@("  运营商 ","White"),@($ispShow,"Green"),@("                路由去程  ","White"),@($premiumFull,$(if ($premium) {"Green"} else {"Red"})))
+$routeShow = if (-not $routeKnown) { "未测到" } elseif ($premium) { $premiumFull } else { "未见$premiumName" }
+SaySeg @(@("  运营商 ","White"),@($ispShow,"Green"),@("                路由去程  ","White"),@($routeShow,$(if ($premium) {"Green"} elseif ($routeKnown) {"Red"} else {"Gray"})))
 
 # ---------- 免安装：自动下载 iperf3 绿色版到临时目录 ----------
 $Iperf3 = $null
@@ -286,9 +288,14 @@ function Run-Iperf($argsList) {
 Step 3 "UDP/TCP双向测速（约40秒）..."
 $udpUp = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-t", "10")
  $udpDown = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-t", "10", "-R")
-$udpUpLoss = $null; $udpDownLoss = $null
-if ($udpUp -and $null -ne $udpUp.end.sum.lost_percent) { $udpUpLoss = [math]::Round($udpUp.end.sum.lost_percent, 2) }
-if ($udpDown -and $null -ne $udpDown.end.sum.lost_percent) { $udpDownLoss = [math]::Round($udpDown.end.sum.lost_percent, 2) }
+function UdpLoss($r) {
+    if (-not $r -or -not $r.end -or -not $r.end.sum) { return $null }
+    if ($null -eq $r.end.sum.lost_percent) { return $null }
+    if (-not $r.end.sum.packets -or $r.end.sum.packets -le 0) { return $null }
+    if (-not $r.end.sum.bytes -or $r.end.sum.bytes -le 0) { return $null }
+    return [math]::Round($r.end.sum.lost_percent, 2)
+}
+$udpUpLoss = UdpLoss $udpUp; $udpDownLoss = UdpLoss $udpDown
 
 # 4. TCP 双向（与UDP合并显示）
 # Windows 版 iperf3 不报发送端重传数，改读系统 TCP 计数器前后差值，实测真重传
@@ -306,7 +313,9 @@ function RetransRate($r) {
     return [math]::Round(100 * $sent.retransmits / $pkts, 2)
 }
 function TcpMbps($r) {
-    if (-not $r -or -not $r.end.sum_received) { return $null }
+    if (-not $r -or -not $r.end -or -not $r.end.sum_received) { return $null }
+    if (-not $r.end.sum_received.bytes -or $r.end.sum_received.bytes -le 0) { return $null }
+    if (-not $r.end.sum_received.bits_per_second -or $r.end.sum_received.bits_per_second -le 0) { return $null }
     return [math]::Round($r.end.sum_received.bits_per_second / 1000000, 1)
 }
 $tcpUpRe = RetransRate $tcpUp; $tcpDownRe = RetransRate $tcpDown
@@ -315,11 +324,23 @@ if ($null -eq $tcpUpRe -and $tcpUp -and $tcpUp.end.sum_sent.bytes -gt 0) {
     $tcpUpRe = [math]::Round(100 * $script:TcpUpRetransDelta / $estPkts, 2)
 }
 $tcpUpMbps = TcpMbps $tcpUp; $tcpDownMbps = TcpMbps $tcpDown
-SaySeg @(@("  UDP丢包 上行","White"),@("$udpUpLoss%",(BadColor $udpUpLoss 1 5)),@(" 下行","White"),@("$udpDownLoss%",(BadColor $udpDownLoss 1 5)),@(" · TCP 上行","White"),@("$tcpUpMbps Mbps",(GoodColor $tcpUpMbps 8 5)),@(" 下行","White"),@("$tcpDownMbps Mbps",(GoodColor $tcpDownMbps 8 5)),@("，重传约UDP ","White"),@("$tcpUpRe%",(BadColor $tcpUpRe 1 5)),@("/TCP ","White"),@("$tcpDownRe%",(BadColor $tcpDownRe 1 5)))
+function FmtVal($v, $unit) { if ($null -eq $v) { "未测到" } else { "$v$unit" } }
+SaySeg @(@("  UDP丢包 上行","White"),@((FmtVal $udpUpLoss "%"),(BadColor $udpUpLoss 1 5)),@(" 下行","White"),@((FmtVal $udpDownLoss "%"),(BadColor $udpDownLoss 1 5)),@(" · TCP 上行","White"),@((FmtVal $tcpUpMbps " Mbps"),(GoodColor $tcpUpMbps 8 5)),@(" 下行","White"),@((FmtVal $tcpDownMbps " Mbps"),(GoodColor $tcpDownMbps 8 5)),@("，重传约上行 ","White"),@((FmtVal $tcpUpRe "%"),(BadColor $tcpUpRe 1 5)),@("/下行 ","White"),@((FmtVal $tcpDownRe "%"),(BadColor $tcpDownRe 1 5)))
 
 # 结论
 Say ""
+# 任一项没测到 = 未测完，不评分，失败项标未测到，绝不拿空值给分
+$incomplete = (-not $routeKnown -or $ReturnHits -lt 0 -or $null -eq $udpUpLoss -or $null -eq $udpDownLoss -or $null -eq $tcpUpMbps -or $null -eq $tcpDownMbps)
 $score = 0; $reasons = @()
+if ($incomplete) {
+    if (-not $routeKnown) { $reasons += "去程未测到（不计分）" }
+    elseif ($premium) { $reasons += "去程进 $premiumName" }
+    else { $reasons += "去程未见 $premiumName" }
+    if ($ReturnHits -lt 0) { $reasons += "回程未测到（不计分）" }
+    else { $reasons += "回程 $premiumName 命中 $ReturnHits/5" }
+    $reasons += "UDP 丢包率（上行$(FmtVal $udpUpLoss '%') 下行$(FmtVal $udpDownLoss '%')）$(if ($null -eq $udpUpLoss -or $null -eq $udpDownLoss) { '（未测到，不计分）' })"
+    $reasons += "TCP 传输速率（上行 $(FmtVal $tcpUpMbps ' Mbps')、下行 $(FmtVal $tcpDownMbps ' Mbps')）$(if ($null -eq $tcpUpMbps -or $null -eq $tcpDownMbps) { '（未测到，不计分）' })"
+} else {
 if ($premium) { $score += 2; $reasons += "去程进 $premiumName（+2分）" } else { $reasons += "去程未见 $premiumName（0分，扣2分）" }
 if ($ReturnHits -ge 0) {
     if ($ReturnHits -ge 3) { $score += 2; $reasons += "回程 $premiumName 命中 $ReturnHits/5（+2分）" }
@@ -343,11 +364,10 @@ if ($null -ne $tcpUpMbps -and $null -ne $tcpDownMbps) {
         $reasons += "TCP 传输速率（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）（0分，扣2分）"
     }
 }
+}
 $hour = (Get-Date).Hour
 $evening = ($hour -ge 19 -and $hour -lt 23)
 $periodName = if ($evening) { "晚高峰" } elseif ($hour -ge 23 -or $hour -lt 6) { "深夜" } else { "平常时段" }
-# UDP/TCP 任一方向没测到 = 没测完（多半防火墙没放行），不许给适合/勉强/不适合结论
-$incomplete = ($null -eq $udpUpLoss -or $null -eq $udpDownLoss -or $null -eq $tcpUpMbps -or $null -eq $tcpDownMbps)
 if ($incomplete) { $verdict = "未测完" }
 elseif ($score -ge 7) { $verdict = "适合" }
 elseif ($score -ge 4) { $verdict = "勉强" }
@@ -389,7 +409,7 @@ if (-not $evening -and $verdict -eq "适合") { $verdictShow = "勉强（非晚�
 
 Say "================================================"
 if ($incomplete) {
-    SaySeg @(@("脚本评分：","White"),@("$verdict $score/9",(GoodColor $score 7 4)),@("（$periodName）","White"))
+    SaySeg @(@("脚本评分：","White"),@("未测完，不评分","Red"),@("（$periodName）","White"))
     Say "未测完：确认VPS端在运行、安全组放行TCP+UDP $Port后重测。"
 } else {
     SaySeg @(@("脚本评分：","White"),@("$verdict $score/9",(GoodColor $score 7 4)),@("（$periodName）                 预计在线率约 ","White"),@("$rateLo-$rateHi",(GoodColor $rateLo 97.5 95)),@("（估算值）","White"))
