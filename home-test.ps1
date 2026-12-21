@@ -149,8 +149,21 @@ else {
 }
 
 function Run-Iperf($argsList) {
-    $out = & $Iperf3 @argsList -J 2>$null | Out-String
-    try { return $out | ConvertFrom-Json } catch { return $null }
+    # iperf3 服务端一次只接一项测试，上一项没释放干净时下一项会撞忙碌；
+    # 自动等几秒重试，最多 3 次，不用用户手动重跑整套。
+    for ($try = 1; $try -le 3; $try++) {
+        $out = & $Iperf3 @argsList -J 2>$null | Out-String
+        $r = $null
+        try { $r = $out | ConvertFrom-Json } catch { }
+        if ($r -and $r.end -and -not $r.error) { return $r }
+        if ($try -lt 3) {
+            Say "  这一项没测到（服务端忙或连接被拒），等 3 秒自动重试（第 $($try + 1) 次）..."
+            Start-Sleep -Seconds 3
+        } elseif ($r -and $r.error) {
+            Say "  这一项测不到，iperf3 报错：$($r.error)"
+        }
+    }
+    return $null
 }
 
 # 3. UDP 双向
