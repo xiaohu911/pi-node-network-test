@@ -10,9 +10,65 @@ PIDFILE="/tmp/vps-line-test-iperf3.pid"
 MARKER="/tmp/vps-line-test-installed-by-script"
 TR_MARKER="/tmp/vps-line-test-traceroute-by-script"
 LOG="/tmp/vps-line-test-iperf3.log"
+FW_MARKER="/tmp/vps-line-test-fw-by-script"
 LAST_RESULT="尚未测回程路由"
 
 sudo_cmd() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi; }
+
+
+# 临时放行系统防火墙端口（只加带标记的规则，停用时只删自己加的，恢复原样）
+# 云厂商安全组/云防火墙在机器外面，脚本够不着，仍需用户在控制台放行。
+open_firewall() {
+  # 上次残留的规则先清掉再开，避免重复叠加
+  [ -f "$FW_MARKER" ] && close_firewall
+  local method=""
+  if command -v ufw >/dev/null 2>&1 && sudo_cmd ufw status 2>/dev/null | grep -qi "Status: active"; then
+    if sudo_cmd ufw allow "$PORT/tcp" comment vps-line-test >/dev/null 2>&1 && \
+       sudo_cmd ufw allow "$PORT/udp" comment vps-line-test >/dev/null 2>&1; then
+      method="ufw"
+    fi
+  elif command -v firewall-cmd >/dev/null 2>&1 && sudo_cmd firewall-cmd --state >/dev/null 2>&1; then
+    # firewalld 的 --timeout 到期自动删规则，双保险
+    if sudo_cmd firewall-cmd --add-port="$PORT/tcp" --timeout=1800 >/dev/null 2>&1 && \
+       sudo_cmd firewall-cmd --add-port="$PORT/udp" --timeout=1800 >/dev/null 2>&1; then
+      method="firewalld"
+    fi
+  elif command -v iptables >/dev/null 2>&1; then
+    if sudo_cmd iptables -I INPUT -p tcp --dport "$PORT" -m comment --comment vps-line-test -j ACCEPT 2>/dev/null && \
+       sudo_cmd iptables -I INPUT -p udp --dport "$PORT" -m comment --comment vps-line-test -j ACCEPT 2>/dev/null; then
+      method="iptables"
+    fi
+  fi
+  if [ -n "$method" ]; then
+    echo "$method $$" > "$FW_MARKER"
+    echo "已临时放行系统防火墙 TCP+UDP $PORT（$method），测完停用时自动恢复。"
+  else
+    echo "系统防火墙未能自动放行（无权限或非常规防火墙）。若本地端测不通，请手动放行 TCP+UDP $PORT。"
+  fi
+  echo "提醒：阿里云/腾讯云等云厂商安全组在机器外面，脚本够不着；若有安全组，请在控制台放行 TCP+UDP $PORT。"
+}
+
+close_firewall() {
+  [ -f "$FW_MARKER" ] || return 0
+  local method
+  method="$(awk '{print $1}' "$FW_MARKER" 2>/dev/null)"
+  case "$method" in
+    ufw)
+      sudo_cmd ufw delete allow "$PORT/tcp" >/dev/null 2>&1
+      sudo_cmd ufw delete allow "$PORT/udp" >/dev/null 2>&1
+      ;;
+    firewalld)
+      sudo_cmd firewall-cmd --remove-port="$PORT/tcp" >/dev/null 2>&1
+      sudo_cmd firewall-cmd --remove-port="$PORT/udp" >/dev/null 2>&1
+      ;;
+    iptables)
+      while sudo_cmd iptables -D INPUT -p tcp --dport "$PORT" -m comment --comment vps-line-test -j ACCEPT 2>/dev/null; do :; done
+      while sudo_cmd iptables -D INPUT -p udp --dport "$PORT" -m comment --comment vps-line-test -j ACCEPT 2>/dev/null; do :; done
+      ;;
+  esac
+  rm -f "$FW_MARKER"
+  echo "已删除临时防火墙规则，恢复原样。"
+}
 
 stop_service() {
   if [ -f "$PIDFILE" ]; then
@@ -24,6 +80,7 @@ stop_service() {
   else
     pkill -f "iperf3 -s -p $PORT" 2>/dev/null && echo "已停止测试服务。" || echo "没有正在运行的测试服务。"
   fi
+  close_firewall
 }
 
 # 菜单 1：停用并删除脚本及测试工具
@@ -145,18 +202,19 @@ echo "==============================================="
 echo " Pi节点VPS线路测试 - 第 1 步（VPS 端，Ubuntu/Debian 通用）"
 echo " 本脚本将做："
 echo "  1. 检查 iperf3：有就直接用；没有就临时 apt 安装"
-echo "  2. 在端口 $PORT 启动临时测试服务（不设开机自启，30 分钟自动停）"
+echo "  2. 临时放行系统防火墙 TCP+UDP $PORT，启动测试服务（30 分钟自动停、规则自动恢复）"
 echo "  3. 进入中文菜单：测回程、重新测试、停用清理都在菜单里选"
 echo "==============================================="
 
 ensure_iperf3
+open_firewall
 start_server
 
 VPS_IP="$(curl -s -m 5 https://api.ipify.org || hostname -I | awk '{print $1}')"
 echo ""
 echo ">>> 现在去本地电脑打开 PowerShell，运行本地端脚本，"
 echo ">>> 提示输入 VPS IP 时填：$VPS_IP   端口填：$PORT"
-echo ">>> 如果 VPS 有防火墙/安全组，请先放行 TCP+UDP $PORT。"
+echo ">>> 系统防火墙已由脚本临时放行；云厂商安全组若有，请在控制台放行 TCP+UDP $PORT。"
 echo ""
 
 # 还在菜单里就关窗口/Ctrl+C：连测试服务一起停，端口随窗口关闭。
@@ -182,7 +240,13 @@ while true; do
     1) cleanup_all; break ;;
     2) stop_keep_tools; break ;;
     3) test_return ;;
-    4) echo "已退出菜单，测试服务继续运行，30 分钟后自动停。"; break ;;
+    4) echo "已退出菜单，测试服务继续运行，30 分钟后自动停、临时防火墙规则自动删除。"
+       if [ -f "$FW_MARKER" ]; then
+         FW_TOKEN="$(cat "$FW_MARKER")"
+         ( sleep 1800; [ "$(cat "$FW_MARKER" 2>/dev/null)" = "$FW_TOKEN" ] && close_firewall ) >/dev/null 2>&1 &
+         disown 2>/dev/null
+       fi
+       break ;;
     *) echo "没看懂，请输入 1、2、3 或 4。" ;;
   esac
 done

@@ -163,7 +163,7 @@ $udpUpLoss = $null; $udpDownLoss = $null
 if ($udpUp) { $udpUpLoss = [math]::Round($udpUp.end.sum.lost_percent, 2); Say "UDP 上行丢包：$udpUpLoss%" }
 if ($udpDown) { $udpDownLoss = [math]::Round($udpDown.end.sum.lost_percent, 2); Say "UDP 下行丢包：$udpDownLoss%" }
 if ($null -eq $udpUpLoss -and $null -eq $udpDownLoss) {
-    Say "UDP 测不通：请确认 VPS 端脚本已运行、防火墙/安全组放行了 UDP $Port。"
+    Say "UDP 测不通：请确认 VPS 端脚本已运行；系统防火墙脚本会自动放行，云厂商安全组若有请在控制台放行 UDP $Port。"
 }
 
 # 4. TCP 双向
@@ -221,7 +221,7 @@ else { $verdict = "不适合" }
 Say "==============================================="
 Say " 测试对象：$Region $Isp 宽带 -> VPS $VpsIp"
 if ($incomplete) {
-    Say " 结论：未测完（UDP/TCP 有方向没测到，多半是 VPS 防火墙/安全组没放行 TCP+UDP $Port）"
+    Say " 结论：未测完（UDP/TCP 有方向没测到，多半是云厂商安全组没放行 TCP+UDP $Port，或 VPS 端脚本没在运行）"
     Say "  先放行端口、确认 VPS 端脚本在运行，再重新测；没测完的分数不作数。"
 } else {
     Say " 结论：$verdict（评分 $score/9）"
@@ -238,7 +238,7 @@ Say "  白天结果不能代替晚高峰，晚高峰过关才算真过关。"
 if (-not $evening) { Say " 注意：这是白天结果，晚高峰（19:00-23:00）必须复测，两次都过才算适合。" }
 else { Say " 这是晚高峰时段结果，参考价值最高。" }
 Say " 下一步："
-if ($incomplete) { Say "  放行 VPS 防火墙/安全组 TCP+UDP $Port 后重测，别拿未测完的结果判断线路。" }
+if ($incomplete) { Say "  确认 VPS 端脚本在运行、云厂商安全组已放行 TCP+UDP $Port 后重测，别拿未测完的结果判断线路。" }
 elseif ($verdict -eq "适合") { Say "  线路可用。先月付跑几天看晚高峰稳定性，别一上来年付。" }
 elseif ($verdict -eq "勉强") { Say "  能用但有短板。晚高峰复测一次，再决定；优先换同商家其他区/其他 IP 段抽签。" }
 else { Say "  不建议用这台跑节点。换区、换 IP 段或换商家，重新测。" }
