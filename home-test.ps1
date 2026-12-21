@@ -12,10 +12,17 @@ param(
 $ErrorActionPreference = "Continue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $script:TmpDir = $null
+$script:RouteAdded = $false
+$script:RouteVpsIp = ""
 
 function Say($t) { Write-Host $t }
 function Step($n, $t) { Write-Host ""; Write-Host "--- 第 $n 步：$t ---" -ForegroundColor Cyan }
 function Cleanup {
+    if ($script:RouteAdded -and $script:RouteVpsIp) {
+        route delete $script:RouteVpsIp 2>$null | Out-Null
+        $script:RouteAdded = $false
+        Say "已删除临时直连路由，恢复原样。"
+    }
     if ($script:TmpDir -and (Test-Path $script:TmpDir)) {
         Remove-Item -Recurse -Force $script:TmpDir -ErrorAction SilentlyContinue
         Say "已删除临时下载的 iperf3，不留文件。"
@@ -24,7 +31,7 @@ function Cleanup {
 
 Say "==============================================="
 Say " Pi节点VPS线路测试 - 本地端（免安装）"
-Say " 本脚本将做（全程只读测试，不改任何设置）："
+Say " 本脚本将做（只读测试；开代理时可选临时直连，测完自动恢复）："
 Say "  0. 识别你家运营商/地区，检测有没有公网 IP"
 Say "  1. ping 参考延迟（只参考，不作判据）"
 Say "  2. 去程路由：按你家运营商看有没有进对应精品段"
@@ -35,8 +42,57 @@ Say " iperf3 绿色版自动下载到临时目录，测完自动删除。"
 Say " 前提：VPS 端已运行测试脚本（Linux 或 Windows 版）"
 Say "==============================================="
 
-if (-not $VpsIp) { $VpsIp = Read-Host "请输入 VPS 的 IP 地址" }
-if (-not $VpsIp) { Say "没输入 IP，已退出。"; exit 1 }
+function Test-Ipv4($ip) {
+    if ($ip -notmatch "^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$") { return $false }
+    foreach ($o in $Matches[1..4]) { if ([int]$o -gt 255) { return $false } }
+    return $true
+}
+while (-not (Test-Ipv4 $VpsIp)) {
+    if ($VpsIp) { Say "VPS 公网 IP 格式不对：$VpsIp，请重新输入（例：1.2.3.4）。" }
+    $VpsIp = Read-Host "请输入 VPS 的公网 IP 地址（商家面板里看，手动填）"
+    if (-not $VpsIp) { Say "没输入 IP，已退出。"; exit 1 }
+    $VpsIp = $VpsIp.Trim()
+}
+
+
+# ---------- 代理/TUN 检测：可选临时静态直连，测完自动恢复 ----------
+try {
+    $routeInfo = Find-NetRoute -RemoteIPAddress $VpsIp -ErrorAction Stop | Select-Object -First 1
+    $iface = "$($routeInfo.InterfaceAlias)"
+    $nextHop = "$($routeInfo.NextHop)"
+    $suspect = ($iface -match "TAP|OpenVPN|WireGuard|Wintun|TUN|sing|mihomo|clash|v2ray|Tailscale|Meta")
+    if ($suspect) {
+        Say ""
+        Say "检测到去 VPS 的流量走隧道网卡（$iface），你可能开着代理/VPN 全隧道。"
+        Say "这样测的是隧道里的路，不是宽带直连，成绩不准。"
+        Say "可以给这台 VPS 加一条临时直连路由绕过代理，测完脚本自动删除恢复。"
+        Say "注意：若这台 VPS 是正在跑节点的现役中转机，加直连可能晃动 frpc/hy2 连接，请确认后再加。"
+        $ans = Read-Host "加临时直连测吗？Y=加（推荐） N=不加，直接回车=加"
+        if ($ans -notmatch "^[Nn]") {
+            $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            $gw = $null
+            $cfgs = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq "Up" -and $_.InterfaceAlias -notmatch "TAP|OpenVPN|WireGuard|Wintun|TUN|sing|mihomo|clash|v2ray|Tailscale|Meta|Virtual|Hyper-V|Loopback" }
+            foreach ($c in $cfgs) { $gw = $c.IPv4DefaultGateway.NextHop; if ($gw) { break } }
+            if (-not $isAdmin) {
+                Say "加路由需要管理员权限：请右键 PowerShell 选以管理员身份运行再跑本脚本；"
+                if ($gw) { Say "或手动执行：route add $VpsIp mask 255.255.255.255 $gw （测完 route delete $VpsIp）" }
+                Say "本次先不加直连，成绩可能不准。"
+            } elseif (-not $gw) {
+                Say "没找到物理网卡网关，加不了直连。请先关代理再测，或手动加静态路由。"
+            } else {
+                route add $VpsIp mask 255.255.255.255 $gw 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) {
+                    $script:RouteAdded = $true; $script:RouteVpsIp = $VpsIp
+                    Say "已加临时直连：$VpsIp 经网关 $gw 直连，测完自动删除恢复。"
+                } else {
+                    Say "加直连失败（可能已有同名路由）。请先关代理再测，或手动检查 route print。"
+                }
+            }
+        } else {
+            Say "不加直连，照常测。提醒：开着代理成绩可能不准，建议关代理复测。"
+        }
+    }
+} catch { }
 
 # ---------- 第 0 步：运营商/地区/公网检测 ----------
 Step 0 "识别运营商、地区与公网情况"
