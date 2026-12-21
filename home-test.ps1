@@ -21,7 +21,15 @@ $script:ExitRouteGateway = ""
 function Say($t) { Write-Host $t }
 function GoodColor($v,$g,$y) { if ($null -eq $v) { "Gray" } elseif ($v -ge $g) { "Green" } elseif ($v -ge $y) { "Yellow" } else { "Red" } }
 function BadColor($v,$g,$y) { if ($null -eq $v) { "Gray" } elseif ($v -le $g) { "Green" } elseif ($v -le $y) { "Yellow" } else { "Red" } }
-function SaySeg($segs) { foreach ($seg in $segs) { Write-Host $seg[0] -ForegroundColor $seg[1] -NoNewline }; Write-Host "" }
+function SaySeg($segs) {
+    foreach ($seg in $segs) {
+        if ($seg -is [string]) { Write-Host $seg -NoNewline; continue }
+        $color = "White"
+        try { $color = [System.ConsoleColor][string]$seg[1] } catch { }
+        Write-Host ([string]$seg[0]) -ForegroundColor $color -NoNewline
+    }
+    Write-Host ""
+}
 function Step($n, $t) { Write-Host "[$n] $t" -ForegroundColor Cyan }
 function Cleanup([bool]$RemoveTool = $false) {
     foreach ($ip in @($script:ExitRouteIps)) {
@@ -91,20 +99,36 @@ try {
     }
 } catch { }
 
-# 先连一下触发 VPS 端自动测回程，紧接着填回程命中数，之后全自动
+# 零输入：连上 VPS 测试通道，VPS 测完回程把命中数原路传回，不手填。
+# 通道拿不到（旧版 VPS 端/超时）才回退手填，绝不干等卡死。
+$triggerTcp = $null
 try {
-    $tcp = New-Object System.Net.Sockets.TcpClient
-    $iar = $tcp.BeginConnect($VpsIp, $Port, $null, $null)
-    if (-not $iar.AsyncWaitHandle.WaitOne(3000) -or -not $tcp.Connected) { throw "timeout" }
-    $tcp.Close()
+    $triggerTcp = New-Object System.Net.Sockets.TcpClient
+    $iar = $triggerTcp.BeginConnect($VpsIp, $Port, $null, $null)
+    if (-not $iar.AsyncWaitHandle.WaitOne(5000) -or -not $triggerTcp.Connected) { throw "timeout" }
 } catch {
     Say "连不上 VPS 测试端口 $Port：先在 VPS 上运行 VPS 端脚本，再回来测。"
+    if ($triggerTcp) { $triggerTcp.Close() }
     Cleanup; exit 1
 }
 if ($ReturnHits -lt 0) {
-    $rh = Read-Host "回程命中数（VPS端窗口看，0-5）"
-    if ($rh -match "^[0-5]$") { $ReturnHits = [int]$rh }
+    Say "测试中，请稍后，预计1-2分钟..."
+    try {
+        $stream = $triggerTcp.GetStream()
+        $stream.ReadTimeout = 150000
+        $hello = [System.Text.Encoding]::ASCII.GetBytes("HITS`n")
+        $stream.Write($hello, 0, $hello.Length)
+        $buf = New-Object byte[] 64
+        $n = $stream.Read($buf, 0, $buf.Length)
+        $reply = [System.Text.Encoding]::ASCII.GetString($buf, 0, $n)
+        if ($reply -match "HITS\s+([0-5])") { $ReturnHits = [int]$Matches[1] }
+    } catch { }
+    if ($ReturnHits -lt 0) {
+        $rh = Read-Host "回程命中数没自动拿到，看 VPS 窗口填（0-5，直接回车跳过）"
+        if ($rh -match "^[0-5]$") { $ReturnHits = [int]$rh }
+    }
 }
+if ($triggerTcp) { $triggerTcp.Close() }
 
 # ---------- 第 0 步：运营商/地区/公网检测 ----------
 Step 1 "自动识别运营商与地区（约30秒）"
@@ -373,7 +397,7 @@ if ($incomplete) {
 }
 foreach ($r in $reasons) {
     if ($r -match '^(.*)（(\+\d+分|0分)(?:，(扣\d+分))?）$') {
-        $segs = @(@("· $($Matches[1])（","White"))
+        $segs = @(,@("· $($Matches[1])（","White"))
         $segs += ,@($Matches[2], $(if ($Matches[2] -eq "0分") { "Red" } else { "Green" }))
         if ($Matches[3]) { $segs += ,@("，","White"); $segs += ,@($Matches[3], $(if ($Matches[2] -eq "0分") { "Red" } else { "Yellow" })) }
         $segs += ,@("）","White")

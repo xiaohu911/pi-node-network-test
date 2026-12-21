@@ -15,6 +15,9 @@ $script:Downloaded = $false
 $script:ServerPid = $null
 $script:ServerLog = Join-Path $env:TEMP "vps-line-test-iperf3.log"
 $script:Cleaned = $false
+$script:PeerFile = Join-Path $env:TEMP "vps-line-test-peer.txt"
+$script:HitsFile = Join-Path $env:TEMP "vps-line-test-hits.txt"
+$script:HitsJob = $null
 $RuleTcp = "vps-line-test-$Port-tcp"
 $RuleUdp = "vps-line-test-$Port-udp"
 
@@ -61,14 +64,15 @@ $script:ServerLog = Join-Path $env:TEMP "vps-line-test-iperf3.log"
 function Cleanup-All {
     if ($script:Cleaned) { return }
     $script:Cleaned = $true
+    if ($script:HitsJob) { Stop-Job $script:HitsJob -ErrorAction SilentlyContinue; Remove-Job $script:HitsJob -Force -ErrorAction SilentlyContinue; $script:HitsJob = $null }
+    Remove-Item $script:PeerFile, $script:HitsFile -ErrorAction SilentlyContinue
     Stop-Server
-    if ($script:Downloaded -and (Test-Path $script:TmpDir)) {
-        $choice = Read-Host "工具去留？1) 保留工具并停止（下次免下载，回车默认） 2) 删除工具并停止"
-        if ($choice -eq "2") {
-            Remove-Item -Recurse -Force $script:TmpDir -ErrorAction SilentlyContinue
-            Say "工具已删除。"
-        } else { Say "工具保留，下次免下载。" }
-    }
+    $choice = Read-Host "工具去留？1) 保留工具并停止（下次免下载，回车默认） 2) 删除工具并停止"
+    if ($choice -eq "2" -and $script:Downloaded -and (Test-Path $script:TmpDir)) {
+        Remove-Item -Recurse -Force $script:TmpDir -ErrorAction SilentlyContinue
+        Say "工具已删除。"
+    } elseif ($choice -eq "2") { Say "工具是系统原有，不卸载。" }
+    else { Say "工具保留，下次免下载。" }
     Say "清理完成。"
 }
 
@@ -131,6 +135,7 @@ function Start-Server {
 }
 
 function Get-PeerIp {
+    if (Test-Path $script:PeerFile) { $v = (Get-Content $script:PeerFile -Raw -ErrorAction SilentlyContinue).Trim(); if ($v) { return $v } }
     # iperf3 日志里有连接来源 IP；没有再看当前已建立连接
     if ($script:ServerLog -and (Test-Path $script:ServerLog)) {
         $m = Select-String -Path $script:ServerLog -Pattern 'Accepted connection from ([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)' -ErrorAction SilentlyContinue | Select-Object -Last 1
@@ -158,8 +163,36 @@ function Test-ReturnAuto($homeIp) {
     if ($hits -eq 0) { $name = "精品段" }
     Say "================================================"
     $hc = if ($hits -ge 3) { "Green" } elseif ($hits -ge 1) { "Yellow" } else { "Red" }
-    Write-Host "回程 $name 命中：" -NoNewline; Write-Host "$hits/5" -ForegroundColor $hc -NoNewline; Write-Host "（本地端填 " -NoNewline; Write-Host "$hits" -ForegroundColor $hc -NoNewline; Write-Host "）"
+    Set-Content -Path $script:HitsFile -Value "$hits" -Encoding ASCII
+    Write-Host "回程 $name 命中：" -NoNewline; Write-Host "$hits/5" -ForegroundColor $hc -NoNewline; Write-Host "（已自动传回本地端）"
     Say "================================================"
+}
+
+function Start-HitsListener {
+    Remove-Item $script:PeerFile, $script:HitsFile -ErrorAction SilentlyContinue
+    $script:HitsJob = Start-Job -ScriptBlock {
+        param($Port, $PeerFile, $HitsFile)
+        try {
+            $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Any, $Port)
+            $listener.Start()
+            $accept = $listener.AcceptTcpClientAsync()
+            if (-not $accept.Wait(1800000)) { $listener.Stop(); return }
+            $client = $accept.Result
+            $peer = $client.Client.RemoteEndPoint.Address.ToString()
+            Set-Content -Path $PeerFile -Value $peer -Encoding ASCII
+            $stream = $client.GetStream(); $stream.ReadTimeout = 200000
+            try { $buf = New-Object byte[] 64; [void]$stream.Read($buf, 0, $buf.Length) } catch { }
+            $hits = "x"; $end = (Get-Date).AddSeconds(180)
+            while ((Get-Date) -lt $end) {
+                if (Test-Path $HitsFile) { $hits = (Get-Content $HitsFile -Raw).Trim(); if (-not $hits) { $hits = "x" }; break }
+                Start-Sleep -Milliseconds 500
+            }
+            try { $bytes = [System.Text.Encoding]::ASCII.GetBytes("HITS $hits`n"); $stream.Write($bytes, 0, $bytes.Length) } catch { }
+            $client.Close(); $listener.Stop()
+        } catch { }
+    } -ArgumentList $Port, $script:PeerFile, $script:HitsFile
+    Start-Sleep -Seconds 1
+    return ($script:HitsJob -and $script:HitsJob.State -eq "Running")
 }
 
 Write-Host "Pi节点VPS线路测试 · VPS端（Windows）" -ForegroundColor Cyan
@@ -169,10 +202,8 @@ if (-not (Test-Admin)) {
 
 if (-not (Ensure-Iperf3)) { exit 1 }
 Open-Firewall
-if (-not (Start-Server)) { Close-Firewall; exit 1 }
-# 30 分钟自动停的分离定时进程：窗口被关掉时也兜底停服务删规则
-$timerCmd = "Start-Sleep -Seconds 1800; Stop-Process -Id $script:ServerPid -Force -ErrorAction SilentlyContinue; netsh advfirewall firewall delete rule name=`"$RuleTcp`" | Out-Null; netsh advfirewall firewall delete rule name=`"$RuleUdp`" | Out-Null"
-Start-Process -FilePath "powershell" -ArgumentList "-NoProfile", "-WindowStyle", "Hidden", "-Command", $timerCmd -WindowStyle Hidden | Out-Null
+$script:HitsMode = Start-HitsListener
+if (-not $script:HitsMode -and -not (Start-Server)) { Close-Firewall; exit 1 }
 
 $vpsIp = $null
 try { $vpsIp = (Invoke-RestMethod -Uri "https://api4.ipify.org" -TimeoutSec 5).Trim() } catch { }
@@ -183,7 +214,8 @@ if (-not $vpsIp) {
 }
 try {
     Say "等本地端连接，自动测回程...（测完自动弹选项，30分钟自动停）"
-    Write-Host "去本地跑本地端，VPS IP填：" -NoNewline; Write-Host $vpsIp -ForegroundColor Green
+    Say "本地电脑 PowerShell 粘贴运行（零输入，只看结果）："
+    Write-Host "curl.exe -s -o home-test.ps1 https://raw.githubusercontent.com/xiaohu911/pi-node-network-test/main/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\home-test.ps1 -VpsIp $vpsIp" -ForegroundColor Green
     $deadline = (Get-Date).AddSeconds(1800)
     $returnDone = $false
     # 测完识别：见过本地连接，且连续 15 秒无已建立连接、iperf3 日志无新活动。
@@ -193,8 +225,10 @@ try {
     $lastLogSize = 0
     $autoDone = $false
     while ((Get-Date) -lt $deadline) {
-        $proc = Get-Process -Id $script:ServerPid -ErrorAction SilentlyContinue
-        if (-not $proc) { break }
+        if ($returnDone) {
+            $proc = Get-Process -Id $script:ServerPid -ErrorAction SilentlyContinue
+            if (-not $proc) { break }
+        }
         $logSize = 0
         if (Test-Path $script:ServerLog) { $logSize = (Get-Item $script:ServerLog).Length }
         $estab = @(Get-NetTCPConnection -LocalPort $Port -State Established -ErrorAction SilentlyContinue).Count
@@ -209,6 +243,12 @@ try {
                 $seenPeer = $true
                 Say "运行中，测完自动弹选项（30分钟自动停）。"
                 Test-ReturnAuto $peer
+                if ($script:HitsMode) {
+                    Wait-Job $script:HitsJob -Timeout 10 | Out-Null
+                    Stop-Job $script:HitsJob -ErrorAction SilentlyContinue
+                    Remove-Job $script:HitsJob -Force -ErrorAction SilentlyContinue; $script:HitsJob = $null
+                    if (-not (Start-Server)) { break }
+                }
                 $lastActive = Get-Date
                 if (Test-Path $script:ServerLog) { $lastLogSize = (Get-Item $script:ServerLog).Length }
             }
@@ -217,7 +257,7 @@ try {
             $autoDone = $true
             break
         }
-        Start-Sleep -Seconds 2
+        Start-Sleep -Seconds 1
     }
     if (-not $autoDone) { Say "30分钟到，自动清理..." }
 } finally {

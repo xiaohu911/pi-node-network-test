@@ -10,6 +10,9 @@ MARKER="/tmp/vps-line-test-installed-by-script"
 TR_MARKER="/tmp/vps-line-test-traceroute-by-script"
 LOG="/tmp/vps-line-test-iperf3.log"
 FW_MARKER="/tmp/vps-line-test-fw-by-script"
+PEERFILE="/tmp/vps-line-test-peer"
+HITSFILE="/tmp/vps-line-test-hits"
+HITS_PID=""
 CLEANED=0
 # 颜色：只在真终端且未设 NO_COLOR 时用，重定向/不支持时纯文本不乱码
 C_TITLE=""; C_IP=""; C_Y=""; C_R=""; C_OFF=""
@@ -91,9 +94,11 @@ stop_service() {
 cleanup_all() {
   [ "$CLEANED" -eq 1 ] && return 0
   CLEANED=1
+  [ -n "$HITS_PID" ] && kill "$HITS_PID" 2>/dev/null
+  rm -f "$PEERFILE" "$HITSFILE"
   stop_service
   local choice="1"
-  if [ "${1:-}" = "ask" ] && { [ -f "$MARKER" ] || [ -f "$TR_MARKER" ]; } && [ -r /dev/tty ]; then
+  if [ "${1:-}" = "ask" ] && [ -r /dev/tty ]; then
     printf "工具去留？1) 保留工具并停止（下次免下载，回车默认） 2) 删除工具并停止: " > /dev/tty
     read -r choice < /dev/tty || choice="1"
   fi
@@ -110,6 +115,8 @@ cleanup_all() {
     echo "工具已删除。"
   elif [ -f "$MARKER" ] || [ -f "$TR_MARKER" ]; then
     echo "工具保留，下次免下载。"
+  elif [ "$choice" = "2" ]; then
+    echo "工具是系统原有，不卸载。"
   fi
   rm -f "$LOG"
   echo "清理完成。"
@@ -168,7 +175,7 @@ peer_ip() {
   local ip=""
   ip="$(grep -aoE 'Accepted connection from [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' "$LOG" 2>/dev/null | tail -1 | awk '{print $4}')"
   if [ -z "$ip" ] && command -v ss >/dev/null 2>&1; then
-    ip="$(ss -tnH state established 2>/dev/null | awk -v p=":$PORT" '$4 ~ p"$" {print $5}' | sed 's/:[0-9]*$//' | grep -Ev '^(127\.|::)' | head -1)"
+    ip="$(ss -tnH state established 2>/dev/null | awk -v p=":$PORT" '$3 ~ p"$" {print $4}' | grep -oE '([0-9]+\.){3}[0-9]+' | grep -Ev '^127\.' | head -1)"
   fi
   echo "$ip"
 }
@@ -182,13 +189,14 @@ test_return_auto() {
     fi
   fi
   if ! command -v traceroute >/dev/null 2>&1 && ! command -v tracepath >/dev/null 2>&1; then
-    echo "回程未测，本地端别填0直接回车。"
+    echo "回程未测。"
+    echo "x" > "$HITSFILE"
     return
   fi
   echo "已获取家里出口IP，测回程5次..."
   local H9929=0 HCN2=0 HCMIN2=0 OUT i
   for i in 1 2 3 4 5; do
-    OUT="$(traceroute -n -w 2 -q 1 -m 20 "$HOME_IP" 2>/dev/null || tracepath -n -m 20 "$HOME_IP" 2>/dev/null)"
+    OUT="$(timeout 20 traceroute -n -w 1 -q 1 -m 20 "$HOME_IP" 2>/dev/null || timeout 20 tracepath -n -m 20 "$HOME_IP" 2>/dev/null)"
     echo "$OUT" | grep -Eq '(^| )218\.105\.' && H9929=$((H9929+1))
     echo "$OUT" | grep -Eq '(^| )59\.43\.' && HCN2=$((HCN2+1))
     echo "$OUT" | grep -Eq '(^| )223\.120\.' && HCMIN2=$((HCMIN2+1))
@@ -200,21 +208,53 @@ test_return_auto() {
   if [ "$HITS" -eq 0 ]; then NAME="精品段"; fi
   echo "================================================"
   if [ "$HITS" -ge 3 ]; then HC="$C_IP"; elif [ "$HITS" -ge 1 ]; then HC="$C_Y"; else HC="$C_R"; fi
-  echo "回程 $NAME 命中：${HC}$HITS/5${C_OFF}（本地端填 ${HC}$HITS${C_OFF}）"
+  echo "$HITS" > "$HITSFILE"
+  echo "回程 $NAME 命中：${HC}$HITS/5${C_OFF}（已自动传回本地端）"
   echo "================================================"
+}
+
+# 回程命中自动传回：先用测试端口接本地连接，拿来源 IP 测回程，命中数原路发回，再起 iperf3。
+# 没 python3 就跳过，本地端超时后回退手填，不卡死。
+start_hits_listener() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  rm -f "$PEERFILE" "$HITSFILE"
+  PORT="$PORT" PEERFILE="$PEERFILE" HITSFILE="$HITSFILE" nohup python3 - >"$LOG.hits" 2>&1 <<'PYEOF' &
+import os,socket,time
+port=int(os.environ["PORT"]); peerf=os.environ["PEERFILE"]; hitsf=os.environ["HITSFILE"]
+srv=socket.socket(); srv.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+srv.bind(("0.0.0.0",port)); srv.listen(1); srv.settimeout(1800)
+try:
+    conn,addr=srv.accept()
+except Exception:
+    raise SystemExit
+open(peerf,"w").write(addr[0])
+conn.settimeout(200)
+try: conn.recv(64)
+except Exception: pass
+hits="x"; end=time.time()+180
+while time.time()<end:
+    if os.path.exists(hitsf):
+        hits=open(hitsf).read().strip() or "x"; break
+    time.sleep(0.5)
+try: conn.sendall(("HITS %s\n"%hits).encode())
+except Exception: pass
+conn.close(); srv.close()
+PYEOF
+  HITS_PID=$!
+  sleep 1
+  kill -0 "$HITS_PID" 2>/dev/null
 }
 
 printf "%sPi节点VPS线路测试 · VPS端%s\n" "$C_TITLE" "$C_OFF"
 ensure_iperf3
 open_firewall
-if ! start_server; then close_firewall; exit 1; fi
-
-# Ctrl+C / 关窗口 / 被终止：连服务带清理一起做
 trap 'cleanup_all ask; exit 0' HUP INT TERM
-
 VPS_IP="$(curl -4 -s -m 5 https://api.ipify.org || hostname -I | awk '{print $1}')"
+HITS_MODE=0
+if start_hits_listener; then HITS_MODE=1; elif ! start_server; then close_firewall; exit 1; fi
 echo "等本地端连接，自动测回程...（测完自动弹选项，30分钟自动停）"
-printf "去本地跑本地端，VPS IP填：%s%s%s\n" "$C_IP" "$VPS_IP" "$C_OFF"
+echo "本地电脑 PowerShell 粘贴运行（零输入，只看结果）："
+printf "%scurl.exe -s -o home-test.ps1 https://raw.githubusercontent.com/xiaohu911/pi-node-network-test/main/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\\home-test.ps1 -VpsIp %s%s\n" "$C_IP" "$VPS_IP" "$C_OFF"
 
 # 等本地端连进来，自动拿来源 IP 测回程；本地测完自动弹工具去留选项
 # 测完识别：见过本地连接，且连续 15 秒无已建立连接、iperf3 日志无新活动。
@@ -223,24 +263,35 @@ RETURN_DONE=0
 SEEN_PEER=0
 LAST_ACTIVE=$(date +%s)
 LAST_LOG_SIZE=0
-while [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; do
+DEADLINE=$(( $(date +%s) + 1800 ))
+while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+  # iperf3 阶段进程没了 = 30分钟到/被停，退出清理；回程阶段还没起 iperf3 不算
+  if [ "$RETURN_DONE" -eq 1 ] && { [ ! -f "$PIDFILE" ] || ! kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; }; then break; fi
   NOW=$(date +%s)
   LOG_SIZE=$(stat -c%s "$LOG" 2>/dev/null || echo 0)
   ESTAB=0
   if command -v ss >/dev/null 2>&1; then
-    ESTAB=$(ss -tnH state established 2>/dev/null | awk -v p=":$PORT" '$4 ~ p"$"' | wc -l)
+    ESTAB=$(ss -tnH state established 2>/dev/null | awk -v p=":$PORT" '$3 ~ p"$"' | wc -l)
   fi
   if [ "$ESTAB" -gt 0 ] || [ "$LOG_SIZE" != "$LAST_LOG_SIZE" ]; then
     LAST_ACTIVE=$NOW
     LAST_LOG_SIZE=$LOG_SIZE
   fi
   if [ "$RETURN_DONE" -eq 0 ]; then
-    PEER="$(peer_ip)"
+    PEER=""
+    [ -f "$PEERFILE" ] && PEER="$(cat "$PEERFILE" 2>/dev/null)"
+    [ -z "$PEER" ] && PEER="$(peer_ip)"
     if echo "$PEER" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
       RETURN_DONE=1
       SEEN_PEER=1
       echo "运行中，测完自动弹选项（30分钟自动停）。"
       test_return_auto "$PEER"
+      # 命中数已写文件，监听器发回本地后退出，端口空出来再起 iperf3
+      if [ "$HITS_MODE" -eq 1 ]; then
+        for _ in $(seq 1 20); do kill -0 "$HITS_PID" 2>/dev/null || break; sleep 0.5; done
+        kill "$HITS_PID" 2>/dev/null; HITS_PID=""
+        start_server || { cleanup_all ask; exit 1; }
+      fi
       LAST_ACTIVE=$(date +%s)
       LAST_LOG_SIZE=$(stat -c%s "$LOG" 2>/dev/null || echo 0)
     fi
@@ -249,7 +300,7 @@ while [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; do
     cleanup_all ask
     exit 0
   fi
-  sleep 2
+  sleep 1
 done
 
 echo "30分钟到，自动清理..."
