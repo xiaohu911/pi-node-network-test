@@ -77,7 +77,7 @@ try {
             $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
             $gw = $null
             $cfgs = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq "Up" -and $_.InterfaceAlias -notmatch "TAP|OpenVPN|WireGuard|Wintun|TUN|sing|mihomo|clash|v2ray|Tailscale|Meta|Virtual|Hyper-V|Loopback" }
-            foreach ($c in $cfgs) { $gw = $c.IPv4DefaultGateway.NextHop; if ($gw) { break } }
+            foreach ($c in ($cfgs | Sort-Object { $_.IPv4Interface.InterfaceMetric })) { $gw = $c.IPv4DefaultGateway.NextHop; if ($gw) { break } }
             if (-not $isAdmin) {
                 Say "需管理员PowerShell重跑；"
                 if ($gw) { Say "或手动执行：route add $VpsIp mask 255.255.255.255 $gw （测完 route delete $VpsIp）" }
@@ -107,7 +107,7 @@ try {
     $iar = $triggerTcp.BeginConnect($VpsIp, $Port, $null, $null)
     if (-not $iar.AsyncWaitHandle.WaitOne(5000) -or -not $triggerTcp.Connected) { throw "timeout" }
 } catch {
-    Say "连不上 VPS 测试端口 $Port：先在 VPS 上运行 VPS 端脚本，再回来测。"
+    Say "连不上 VPS 测试端口 $Port：先在 VPS 上运行 VPS 端脚本，安全组放行 TCP+UDP $Port（来源 0.0.0.0/0），再回来测。"
     if ($triggerTcp) { $triggerTcp.Close() }
     Cleanup; exit 1
 }
@@ -121,7 +121,8 @@ if ($ReturnHits -lt 0) {
         $buf = New-Object byte[] 64
         $n = $stream.Read($buf, 0, $buf.Length)
         $reply = [System.Text.Encoding]::ASCII.GetString($buf, 0, $n)
-        if ($reply -match "HITS\s+([0-5])") { $ReturnHits = [int]$Matches[1] }
+        if ($reply -match "HITS\s+([0-5])\s+([0-5])\s+([0-5])") { $script:ReturnHitsByIsp = @{ "联通"=[int]$Matches[1]; "电信"=[int]$Matches[2]; "移动"=[int]$Matches[3] }; $ReturnHits = [int]$Matches[1] }
+        elseif ($reply -match "HITS\s+([0-5])") { $ReturnHits = [int]$Matches[1] }
     } catch { }
     if ($ReturnHits -lt 0) {
         $rh = Read-Host "回程命中数没自动拿到，看 VPS 窗口填（0-5，直接回车跳过）"
@@ -136,7 +137,7 @@ $exitIp = $null; $detectedIsp = ""; $detectedRegion = ""; $exitReliable = $false
 function Get-PhysicalGateway {
     try {
         $cfgs = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq "Up" -and $_.InterfaceAlias -notmatch "TAP|OpenVPN|WireGuard|Wintun|TUN|sing|mihomo|clash|v2ray|Tailscale|Meta|Virtual|Hyper-V|Loopback" }
-        foreach ($c in $cfgs) { $gw = $c.IPv4DefaultGateway.NextHop; if ($gw) { return $gw } }
+        foreach ($c in ($cfgs | Sort-Object { $_.IPv4Interface.InterfaceMetric })) { $gw = $c.IPv4DefaultGateway.NextHop; if ($gw) { return $gw } }
     } catch { }
     return $null
 }
@@ -179,10 +180,13 @@ try {
             $exitIp = $info.query
             $blob = "$($info.isp) $($info.org) $($info.as)"
             if ($info.countryCode -eq "CN") {
-                if ($blob -match "Unicom|China169|AS4837|AS9929|联通") { $detectedIsp = "联通" }
-                elseif ($blob -match "Telecom|Chinanet|AS4134|AS4809|电信") { $detectedIsp = "电信" }
-                elseif ($blob -match "Mobile|CMCC|AS9808|AS56040|移动") { $detectedIsp = "移动" }
-                $detectedRegion = ("$($info.regionName)$($info.city)" -replace "省|市","").Trim(); $script:DetectedCity = ("$($info.city)" -replace "市","").Trim(); $exitReliable = $true
+                if ($blob -match "Unicom|China169|AS4837|AS9929|AS10099|AS17621|AS17622|AS17623|AS17624|联通") { $detectedIsp = "联通" }
+                elseif ($blob -match "Telecom|Chinanet|AS4134|AS4809|AS4812|AS4814|AS4816|AS4847|电信") { $detectedIsp = "电信" }
+                elseif ($blob -match "Mobile|CMCC|CMNET|AS9808|AS56040|AS56048|AS24400|AS58453|AS58807|移动") { $detectedIsp = "移动" }
+                elseif ($blob -match "Broadnet|Broadcast|CERNET|Great Wall|Dr\.Peng|广电|教育网|长城宽带|鹏博士") { $detectedIsp = "其他" }
+                $cityZh = ("$($info.city)" -replace "市","").Trim()
+                if ($cityZh -match "[\u4e00-\u9fff]") { $script:DetectedCity = $cityZh; $detectedRegion = $cityZh }
+                $exitReliable = $true
             }
         }
     } finally {
@@ -195,9 +199,9 @@ try {
 } catch { }
 
 if (-not $Isp) { $Isp = $detectedIsp }
-$script:TraceOut = tracert -d -w 1500 -h 20 $VpsIp 2>$null | Out-String
+$script:TraceOut = tracert -d -w 2000 -h 30 $VpsIp 2>$null | Out-String
 $routeCands = @(
-    @{ Pat = "59\.43\."; Isp = "电信" }, @{ Pat = "218\.105\."; Isp = "联通" },
+    @{ Pat = "59\.43\."; Isp = "电信" }, @{ Pat = "218\.105\."; Isp = "联通" }, @{ Pat = "210\.51\."; Isp = "联通" },
     @{ Pat = "223\.120\."; Isp = "移动" }, @{ Pat = "202\.97\."; Isp = "电信" },
     @{ Pat = "219\.158\."; Isp = "联通" }
 )
@@ -206,19 +210,24 @@ foreach ($c in $routeCands) {
     $m = [regex]::Match($script:TraceOut, $c.Pat)
     if ($m.Success -and ($bestIdx -lt 0 -or $m.Index -lt $bestIdx)) { $bestIdx = $m.Index; $routeIsp = $c.Isp }
 }
-if ($routeIsp -and ($Isp -eq "其他" -or -not $Isp -or $routeIsp -ne $Isp)) { $Isp = $routeIsp }
+# 出口识别为准，路由段只作兜底：全国各地跨网转接常见，路由段不能覆盖出口运营商
+if ($routeIsp -and -not $Isp) { $Isp = $routeIsp }
 if (-not $Isp) {
     $sel = Read-Host "你家宽带是哪家？1=联通 2=电信 3=移动 4=其他"
     $Isp = switch ($sel) { "1" {"联通"} "2" {"电信"} "3" {"移动"} default {"其他"} }
 }
 if (-not $Region) { $Region = $detectedRegion }
 if (-not $Region) { $Region = "本地" }  # 自动定位不到就不问，运营商从出口/路由识别
+if ($script:ReturnHitsByIsp) {
+    if ($script:ReturnHitsByIsp.ContainsKey($Isp)) { $ReturnHits = $script:ReturnHitsByIsp[$Isp] }
+    else { $ReturnHits = ($script:ReturnHitsByIsp.Values | Measure-Object -Maximum).Maximum }
+}
 # 按运营商定精品段标准
 $premiumName, $premiumPat = switch ($Isp) {
-    "联通" { "联通 9929", "218\.105\." }
+    "联通" { "联通 9929", "218\.105\.|210\.51\." }
     "电信" { "电信 CN2", "59\.43\." }
     "移动" { "移动 CMIN2", "223\.120\." }
-    default { "精品段（9929/CN2/CMIN2）", "218\.105\.|59\.43\.|223\.120\." }
+    default { "精品段（9929/CN2/CMIN2）", "218\.105\.|210\.51\.|59\.43\.|223\.120\." }
 }
 $ispFull = switch ($Isp) { "电信" {"中国电信"} "联通" {"中国联通"} "移动" {"中国移动"} default {$Isp} }
 $premiumFull = switch ($Isp) { "电信" {"中国电信 CN2"} "联通" {"中国联通 9929"} "移动" {"中国移动 CMIN2"} default {$premiumName} }
@@ -242,7 +251,8 @@ if ($existing) {
         New-Item -ItemType Directory -Force $script:TmpDir | Out-Null
         $zip = Join-Path $script:TmpDir "iperf3.zip"
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -Uri "https://iperf.fr/download/windows/iperf-3.1.3-win64.zip" -OutFile $zip -TimeoutSec 60 -UseBasicParsing
+        try { Invoke-WebRequest -Uri "https://iperf.fr/download/windows/iperf-3.1.3-win64.zip" -OutFile $zip -TimeoutSec 60 -UseBasicParsing }
+        catch { & curl.exe -L --retry 2 --max-time 90 -o $zip "https://iperf.fr/download/windows/iperf-3.1.3-win64.zip" 2>$null; if (-not (Test-Path $zip)) { throw } }
         Expand-Archive -Path $zip -DestinationPath $script:TmpDir -Force
         $exe = Get-ChildItem -Recurse $script:TmpDir -Filter iperf3.exe | Select-Object -First 1
         if ($exe) { $Iperf3 = $exe.FullName; $script:ToolCached = $true }
@@ -259,7 +269,8 @@ Step 2 "ping 参考延迟"
 $pingAvg = $null
 $ping = Test-Connection -ComputerName $VpsIp -Count 10 -ErrorAction SilentlyContinue
 if ($ping) {
-    $avg = [math]::Round(($ping | Measure-Object ResponseTime -Average).Average); $pingAvg = $avg
+    $vals = @($ping | ForEach-Object { if ($null -ne $_.ResponseTime) { $_.ResponseTime } elseif ($null -ne $_.Latency) { $_.Latency } })
+    $avg = [math]::Round(($vals | Measure-Object -Average).Average); $pingAvg = $avg
     $loss = 100 - $ping.Count * 10
     SaySeg @(@("  平均 ","White"),@("${avg}ms",(BadColor $avg 200 300)),@("，丢包 ","White"),@("${loss}%",(BadColor $loss 0 5)),@("（仅参考）","White"))
 } else {
@@ -287,7 +298,7 @@ function Run-Iperf($argsList) {
 # 3. UDP/TCP 双向
 Step 3 "UDP/TCP双向测速（约40秒）..."
 $udpUp = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-t", "10")
- $udpDown = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-t", "10", "-R")
+ Start-Sleep -Seconds 2; $udpDown = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-t", "10", "-R")
 function UdpLoss($r) {
     if (-not $r -or -not $r.end -or -not $r.end.sum) { return $null }
     if ($null -eq $r.end.sum.lost_percent) { return $null }
@@ -300,10 +311,10 @@ $udpUpLoss = UdpLoss $udpUp; $udpDownLoss = UdpLoss $udpDown
 # 4. TCP 双向（与UDP合并显示）
 # Windows 版 iperf3 不报发送端重传数，改读系统 TCP 计数器前后差值，实测真重传
 $tcpStatsBefore = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetTcpIPv4Statistics()
-$tcpUp = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-b", "10M", "-t", "10")
+Start-Sleep -Seconds 2; $tcpUp = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-b", "10M", "-t", "10", "-O", "2")
 $tcpStatsAfter = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetTcpIPv4Statistics()
 $script:TcpUpRetransDelta = $tcpStatsAfter.SegmentsRetransmitted - $tcpStatsBefore.SegmentsRetransmitted
- $tcpDown = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-b", "10M", "-t", "10", "-R")
+ Start-Sleep -Seconds 2; $tcpDown = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-b", "10M", "-t", "10", "-O", "2", "-R")
 function RetransRate($r) {
     if (-not $r) { return $null }
     $sent = $r.end.sum_sent; if (-not $sent) { return $null }
@@ -324,12 +335,24 @@ if ($null -eq $tcpUpRe -and $tcpUp -and $tcpUp.end.sum_sent.bytes -gt 0) {
     $tcpUpRe = [math]::Round(100 * $script:TcpUpRetransDelta / $estPkts, 2)
 }
 $tcpUpMbps = TcpMbps $tcpUp; $tcpDownMbps = TcpMbps $tcpDown
+# 极低值复测一次防单次抖动误判（全国各地晚高峰/瞬时拥塞常见），取较好一次并明说
+if ($null -ne $tcpDownMbps -and $tcpDownMbps -lt 1) {
+    Say "  TCP下行异常低，复测一次确认..."
+    Start-Sleep -Seconds 2; $tcpDown2 = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-b", "10M", "-t", "10", "-O", "2", "-R")
+    $m2 = TcpMbps $tcpDown2; if ($null -ne $m2 -and $m2 -gt $tcpDownMbps) { $tcpDown = $tcpDown2; $tcpDownMbps = $m2; $tcpDownRe = RetransRate $tcpDown }
+}
+if ($null -ne $tcpUpMbps -and $tcpUpMbps -lt 1) {
+    Say "  TCP上行异常低，复测一次确认..."
+    Start-Sleep -Seconds 2; $tcpUp2 = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-b", "10M", "-t", "10", "-O", "2")
+    $m2 = TcpMbps $tcpUp2; if ($null -ne $m2 -and $m2 -gt $tcpUpMbps) { $tcpUp = $tcpUp2; $tcpUpMbps = $m2 }
+}
 function FmtVal($v, $unit) { if ($null -eq $v) { "未测到" } else { "$v$unit" } }
 SaySeg @(@("  UDP丢包 上行","White"),@((FmtVal $udpUpLoss "%"),(BadColor $udpUpLoss 1 5)),@(" 下行","White"),@((FmtVal $udpDownLoss "%"),(BadColor $udpDownLoss 1 5)),@(" · TCP 上行","White"),@((FmtVal $tcpUpMbps " Mbps"),(GoodColor $tcpUpMbps 8 5)),@(" 下行","White"),@((FmtVal $tcpDownMbps " Mbps"),(GoodColor $tcpDownMbps 8 5)),@("，重传约上行 ","White"),@((FmtVal $tcpUpRe "%"),(BadColor $tcpUpRe 1 5)),@("/下行 ","White"),@((FmtVal $tcpDownRe "%"),(BadColor $tcpDownRe 1 5)))
 
 # 结论
 Say ""
 # 任一项没测到 = 未测完，不评分，失败项标未测到，绝不拿空值给分
+$worstUdp = @($udpUpLoss, $udpDownLoss) | Where-Object { $null -ne $_ } | Measure-Object -Maximum | Select-Object -ExpandProperty Maximum
 $incomplete = (-not $routeKnown -or $ReturnHits -lt 0 -or $null -eq $udpUpLoss -or $null -eq $udpDownLoss -or $null -eq $tcpUpMbps -or $null -eq $tcpDownMbps)
 $score = 0; $reasons = @()
 if ($incomplete) {
@@ -347,7 +370,6 @@ if ($ReturnHits -ge 0) {
     elseif ($ReturnHits -ge 1) { $score += 1; $reasons += "回程 $premiumName 命中仅 $ReturnHits/5（混合池抽签）（+1分，扣1分）" }
     else { $reasons += "回程 0/5 未进 $premiumName（0分，扣2分）" }
 } else { $reasons += "回程未测（VPS 端脚本里可测）（0分，扣2分）" }
-$worstUdp = @($udpUpLoss, $udpDownLoss) | Where-Object { $null -ne $_ } | Measure-Object -Maximum | Select-Object -ExpandProperty Maximum
 if ($null -ne $worstUdp) {
     if ($worstUdp -le 1) { $score += 3; $reasons += "UDP 丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）（+3分）" }
     elseif ($worstUdp -le 5) { $score += 1; $reasons += "UDP 丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）（+1分，扣2分）" }
@@ -410,9 +432,9 @@ if (-not $evening -and $verdict -eq "适合") { $verdictShow = "勉强（非晚�
 Say "================================================"
 if ($incomplete) {
     SaySeg @(@("脚本评分：","White"),@("未测完，不评分","Red"),@("（$periodName）","White"))
-    Say "未测完：确认VPS端在运行、安全组放行TCP+UDP $Port后重测。"
+    Say "未测完：确认VPS端在运行、安全组放行TCP+UDP $Port（来源 0.0.0.0/0）后重测。"
 } else {
-    SaySeg @(@("脚本评分：","White"),@("$verdict $score/9",(GoodColor $score 7 4)),@("（$periodName）                 预计在线率约 ","White"),@("$rateLo-$rateHi",(GoodColor $rateLo 97.5 95)),@("（估算值）","White"))
+    SaySeg @(@("脚本评分：","White"),@("$verdictShow $score/9",(GoodColor $score 7 4)),@("（$periodName）                 预计在线率约 ","White"),@("$rateLo-$rateHi",(GoodColor $rateLo 97.5 95)),@("（估算值）","White"))
     if (-not $evening) { Say "非晚高峰，估算偏乐观，晚高峰必复测。" }
 }
 foreach ($r in $reasons) {

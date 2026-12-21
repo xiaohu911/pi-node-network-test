@@ -52,7 +52,7 @@ open_firewall() {
   else
     echo "防火墙未自动放行，测不通请手动放行 TCP+UDP $PORT"
   fi
-  echo "云安全组若有，控制台放行 TCP+UDP $PORT"
+  echo "云安全组若有，控制台放行 TCP+UDP $PORT（来源 0.0.0.0/0）"
 }
 
 close_firewall() {
@@ -105,11 +105,11 @@ cleanup_all() {
   if [ "$choice" = "2" ]; then
     if [ -f "$MARKER" ]; then
       echo "卸载临时iperf3..."
-      sudo_cmd apt-get remove -y -qq iperf3 >/dev/null 2>&1 || echo "卸载失败：apt remove iperf3"
+      pkg_remove iperf3 || echo "卸载失败，手动卸载 iperf3"
       rm -f "$MARKER"
     fi
     if [ -f "$TR_MARKER" ]; then
-      sudo_cmd apt-get remove -y -qq traceroute >/dev/null 2>&1
+      pkg_remove traceroute
       rm -f "$TR_MARKER"
     fi
     echo "工具已删除。"
@@ -124,17 +124,30 @@ cleanup_all() {
 
 if [ "${1:-}" = "stop" ]; then cleanup_all ask; exit 0; fi
 
+pkg_install() {
+  # 全国各地 VPS 系统不一：Debian/Ubuntu、CentOS/Rocky/Alma、Alpine 都覆盖
+  if command -v apt-get >/dev/null 2>&1; then
+    sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@"
+  elif command -v dnf >/dev/null 2>&1; then sudo_cmd dnf install -y -q "$@"
+  elif command -v yum >/dev/null 2>&1; then sudo_cmd yum install -y -q "$@"
+  elif command -v apk >/dev/null 2>&1; then sudo_cmd apk add --no-cache -q "$@"
+  else return 1; fi
+}
+pkg_remove() {
+  if command -v apt-get >/dev/null 2>&1; then sudo_cmd apt-get remove -y -qq "$@" >/dev/null 2>&1
+  elif command -v dnf >/dev/null 2>&1; then sudo_cmd dnf remove -y -q "$@" >/dev/null 2>&1
+  elif command -v yum >/dev/null 2>&1; then sudo_cmd yum remove -y -q "$@" >/dev/null 2>&1
+  elif command -v apk >/dev/null 2>&1; then sudo_cmd apk del -q "$@" >/dev/null 2>&1
+  else return 1; fi
+}
 ensure_iperf3() {
   if ! command -v iperf3 >/dev/null 2>&1; then
     echo "临时安装iperf3..."
-    if sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq iperf3; then
-      touch "$MARKER"
-    else
-      echo "安装失败，确认Ubuntu/Debian与网络后重试。"
-      exit 1
-    fi
+    if pkg_install iperf3; then touch "$MARKER"
+    else echo "安装失败，确认系统与网络后重试（支持 Debian/Ubuntu/CentOS/Rocky/Alma/Alpine）。"; exit 1; fi
   fi
-  
+  command -v python3 >/dev/null 2>&1 || pkg_install python3 >/dev/null 2>&1 || true
+  command -v ss >/dev/null 2>&1 || pkg_install iproute2 >/dev/null 2>&1 || pkg_install iproute >/dev/null 2>&1 || true
 }
 
 start_server() {
@@ -184,9 +197,7 @@ test_return_auto() {
   local HOME_IP="$1"
   if ! command -v traceroute >/dev/null 2>&1 && ! command -v tracepath >/dev/null 2>&1; then
     echo "临时安装traceroute..."
-    if sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq traceroute; then
-      touch "$TR_MARKER"
-    fi
+    if pkg_install traceroute; then touch "$TR_MARKER"; fi
   fi
   if ! command -v traceroute >/dev/null 2>&1 && ! command -v tracepath >/dev/null 2>&1; then
     echo "回程未测。"
@@ -196,8 +207,8 @@ test_return_auto() {
   echo "已获取家里出口IP，测回程5次..."
   local H9929=0 HCN2=0 HCMIN2=0 OUT i
   for i in 1 2 3 4 5; do
-    OUT="$(timeout 20 traceroute -n -w 1 -q 1 -m 20 "$HOME_IP" 2>/dev/null || timeout 20 tracepath -n -m 20 "$HOME_IP" 2>/dev/null)"
-    echo "$OUT" | grep -Eq '(^| )218\.105\.' && H9929=$((H9929+1))
+    OUT="$(timeout 30 traceroute -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null || timeout 30 tracepath -n -m 30 "$HOME_IP" 2>/dev/null)"
+    echo "$OUT" | grep -Eq '(^| )(218\.105\.|210\.51\.)' && H9929=$((H9929+1))
     echo "$OUT" | grep -Eq '(^| )59\.43\.' && HCN2=$((HCN2+1))
     echo "$OUT" | grep -Eq '(^| )223\.120\.' && HCMIN2=$((HCMIN2+1))
   done
@@ -208,7 +219,7 @@ test_return_auto() {
   if [ "$HITS" -eq 0 ]; then NAME="精品段"; fi
   echo "================================================"
   if [ "$HITS" -ge 3 ]; then HC="$C_IP"; elif [ "$HITS" -ge 1 ]; then HC="$C_Y"; else HC="$C_R"; fi
-  echo "$HITS" > "$HITSFILE"
+  echo "$H9929 $HCN2 $HCMIN2" > "$HITSFILE"
   echo "回程 $NAME 命中：${HC}$HITS/5${C_OFF}（已自动传回本地端）"
   echo "================================================"
 }
@@ -222,16 +233,23 @@ start_hits_listener() {
 import os,socket,time
 port=int(os.environ["PORT"]); peerf=os.environ["PEERFILE"]; hitsf=os.environ["HITSFILE"]
 srv=socket.socket(); srv.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
-srv.bind(("0.0.0.0",port)); srv.listen(1); srv.settimeout(1800)
-try:
-    conn,addr=srv.accept()
-except Exception:
-    raise SystemExit
+srv.bind(("0.0.0.0",port)); srv.listen(5); srv.settimeout(1800)
+conn=None; addr=None; deadline=time.time()+1800
+while time.time()<deadline:
+    try:
+        c,a=srv.accept()
+    except Exception:
+        raise SystemExit
+    c.settimeout(5)
+    try: data=c.recv(64)
+    except Exception: data=b""
+    if data.startswith(b"HITS"):
+        conn,addr=c,a; break
+    c.close()
+if conn is None: raise SystemExit
 open(peerf,"w").write(addr[0])
 conn.settimeout(200)
-try: conn.recv(64)
-except Exception: pass
-hits="x"; end=time.time()+180
+hits="x"; end=time.time()+240
 while time.time()<end:
     if os.path.exists(hitsf):
         hits=open(hitsf).read().strip() or "x"; break
@@ -249,7 +267,15 @@ printf "%sPi节点VPS线路测试 · VPS端%s\n" "$C_TITLE" "$C_OFF"
 ensure_iperf3
 open_firewall
 trap 'cleanup_all ask; exit 0' HUP INT TERM
-VPS_IP="$(curl -4 -s -m 5 https://api.ipify.org || hostname -I | awk '{print $1}')"
+VPS_IP=""
+for u in https://api4.ipify.org https://api.ipify.org https://ifconfig.me/ip; do
+  VPS_IP="$(curl -4 -s -m 5 "$u" 2>/dev/null | tr -d ' \n\r')"
+  echo "$VPS_IP" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' && break || VPS_IP=""
+done
+if [ -z "$VPS_IP" ]; then
+  VPS_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+  case "$VPS_IP" in 10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|"") echo "没识别到公网IP，下面命令里的IP请换成商家面板的公网IP。";; esac
+fi
 HITS_MODE=0
 if start_hits_listener; then HITS_MODE=1; elif ! start_server; then close_firewall; exit 1; fi
 echo "等本地端连接，自动测回程...（测完自动弹选项，30分钟自动停）"

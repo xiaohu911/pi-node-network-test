@@ -42,7 +42,7 @@ function Open-Firewall {
     } else {
         Say "防火墙未自动放行，请管理员重跑或手动放行 TCP+UDP $Port"
     }
-    Say "云安全组若有，控制台放行 TCP+UDP $Port"
+    Say "云安全组若有，控制台放行 TCP+UDP $Port（来源 0.0.0.0/0）"
 }
 
 function Close-Firewall {
@@ -93,7 +93,8 @@ function Ensure-Iperf3 {
     try {
         if (-not (Test-Path $script:TmpDir)) { New-Item -ItemType Directory -Path $script:TmpDir | Out-Null }
         $zip = Join-Path $script:TmpDir "iperf3.zip"
-        Invoke-WebRequest -Uri "https://iperf.fr/download/windows/iperf-3.1.3-win64.zip" -OutFile $zip -TimeoutSec 60 -UseBasicParsing
+        try { Invoke-WebRequest -Uri "https://iperf.fr/download/windows/iperf-3.1.3-win64.zip" -OutFile $zip -TimeoutSec 60 -UseBasicParsing }
+        catch { & curl.exe -L --retry 2 --max-time 90 -o $zip "https://iperf.fr/download/windows/iperf-3.1.3-win64.zip" 2>$null; if (-not (Test-Path $zip)) { throw } }
         Expand-Archive -Path $zip -DestinationPath $script:TmpDir -Force
         $exe = Get-ChildItem -Recurse $script:TmpDir -Filter iperf3.exe | Select-Object -First 1
         if ($exe) {
@@ -151,8 +152,8 @@ function Test-ReturnAuto($homeIp) {
     Say "已获取家里出口IP，测回程5次..."
     $h9929 = 0; $hCn2 = 0; $hCmin2 = 0
     for ($i = 1; $i -le 5; $i++) {
-        $out = tracert -d -h 20 -w 2000 $homeIp 2>$null | Out-String
-        if ($out -match '218\.105\.') { $h9929++ }
+        $out = tracert -d -h 30 -w 2000 $homeIp 2>$null | Out-String
+        if ($out -match '218\.105\.|210\.51\.') { $h9929++ }
         if ($out -match '59\.43\.') { $hCn2++ }
         if ($out -match '223\.120\.') { $hCmin2++ }
     }
@@ -163,7 +164,7 @@ function Test-ReturnAuto($homeIp) {
     if ($hits -eq 0) { $name = "精品段" }
     Say "================================================"
     $hc = if ($hits -ge 3) { "Green" } elseif ($hits -ge 1) { "Yellow" } else { "Red" }
-    Set-Content -Path $script:HitsFile -Value "$hits" -Encoding ASCII
+    Set-Content -Path $script:HitsFile -Value "$h9929 $hCn2 $hCmin2" -Encoding ASCII
     Write-Host "回程 $name 命中：" -NoNewline; Write-Host "$hits/5" -ForegroundColor $hc -NoNewline; Write-Host "（已自动传回本地端）"
     Say "================================================"
 }
@@ -175,14 +176,23 @@ function Start-HitsListener {
         try {
             $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Any, $Port)
             $listener.Start()
-            $accept = $listener.AcceptTcpClientAsync()
-            if (-not $accept.Wait(1800000)) { $listener.Stop(); return }
-            $client = $accept.Result
+            $client = $null; $deadline = (Get-Date).AddSeconds(1800)
+            while ((Get-Date) -lt $deadline -and -not $client) {
+                $accept = $listener.AcceptTcpClientAsync()
+                if (-not $accept.Wait(1800000)) { break }
+                $cand = $accept.Result
+                try {
+                    $cs = $cand.GetStream(); $cs.ReadTimeout = 5000
+                    $buf = New-Object byte[] 64; $n = $cs.Read($buf, 0, $buf.Length)
+                    $hello = [System.Text.Encoding]::ASCII.GetString($buf, 0, $n)
+                    if ($hello.StartsWith("HITS")) { $client = $cand } else { $cand.Close() }
+                } catch { $cand.Close() }
+            }
+            if (-not $client) { $listener.Stop(); return }
             $peer = $client.Client.RemoteEndPoint.Address.ToString()
             Set-Content -Path $PeerFile -Value $peer -Encoding ASCII
             $stream = $client.GetStream(); $stream.ReadTimeout = 200000
-            try { $buf = New-Object byte[] 64; [void]$stream.Read($buf, 0, $buf.Length) } catch { }
-            $hits = "x"; $end = (Get-Date).AddSeconds(180)
+            $hits = "x"; $end = (Get-Date).AddSeconds(240)
             while ((Get-Date) -lt $end) {
                 if (Test-Path $HitsFile) { $hits = (Get-Content $HitsFile -Raw).Trim(); if (-not $hits) { $hits = "x" }; break }
                 Start-Sleep -Milliseconds 500
@@ -209,8 +219,9 @@ $vpsIp = $null
 try { $vpsIp = (Invoke-RestMethod -Uri "https://api4.ipify.org" -TimeoutSec 5).Trim() } catch { }
 if (-not $vpsIp) {
     $vpsIp = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-        Where-Object { $_.IPAddress -notlike "169.254.*" -and $_.IPAddress -ne "127.0.0.1" } |
+        Where-Object { $_.IPAddress -notlike "169.254.*" -and $_.IPAddress -notlike "10.*" -and $_.IPAddress -notlike "192.168.*" -and $_.IPAddress -notmatch "^172\.(1[6-9]|2[0-9]|3[01])\." -and $_.IPAddress -ne "127.0.0.1" } |
         Select-Object -First 1).IPAddress
+    if (-not $vpsIp) { Say "没识别到公网IP，下面命令里的IP请换成商家面板的公网IP。"; $vpsIp = "你的VPS公网IP" }
 }
 try {
     Say "等本地端连接，自动测回程...（测完自动弹选项，30分钟自动停）"

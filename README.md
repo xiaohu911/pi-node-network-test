@@ -18,7 +18,7 @@ VPS 是 Windows 系统，在 VPS 上右键 PowerShell，选以管理员身份运
 curl.exe -s -o vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@fb8cf4327c9a51b02062296a0694bba38067c83d/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File .\vps-test-server.ps1
 ```
 
-如果云平台有安全组，去控制台放行 TCP+UDP 15201 端口。
+如果云平台有安全组，去控制台放行 TCP+UDP 15201 端口，来源填 0.0.0.0/0（全国各地都能连，测完自动停）。
 
 ### 第二步：复制 VPS运行窗口显示的本地命令
 
