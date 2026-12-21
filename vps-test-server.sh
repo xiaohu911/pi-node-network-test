@@ -11,6 +11,11 @@ TR_MARKER="/tmp/vps-line-test-traceroute-by-script"
 LOG="/tmp/vps-line-test-iperf3.log"
 FW_MARKER="/tmp/vps-line-test-fw-by-script"
 CLEANED=0
+# 颜色：只在真终端且未设 NO_COLOR 时用，重定向/不支持时纯文本不乱码
+C_TITLE=""; C_IP=""; C_Y=""; C_R=""; C_OFF=""
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
+  C_TITLE="$(printf '\033[1;36m')"; C_IP="$(printf '\033[1;32m')"; C_Y="$(printf '\033[1;33m')"; C_R="$(printf '\033[1;31m')"; C_OFF="$(printf '\033[0m')"
+fi
 
 sudo_cmd() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi; }
 
@@ -184,11 +189,12 @@ test_return_auto() {
   if [ "$HCMIN2" -gt "$HITS" ]; then HITS=$HCMIN2; NAME="移动 CMIN2"; fi
   if [ "$HITS" -eq 0 ]; then NAME="精品段"; fi
   echo "================================================"
-  echo "回程 $NAME 命中：$HITS/5（本地端填 $HITS）"
+  if [ "$HITS" -ge 3 ]; then HC="$C_IP"; elif [ "$HITS" -ge 1 ]; then HC="$C_Y"; else HC="$C_R"; fi
+  echo "回程 $NAME 命中：${HC}$HITS/5${C_OFF}（本地端填 ${HC}$HITS${C_OFF}）"
   echo "================================================"
 }
 
-echo "Pi节点VPS线路测试 · VPS端"
+printf "%sPi节点VPS线路测试 · VPS端%s\n" "$C_TITLE" "$C_OFF"
 ensure_iperf3
 open_firewall
 if ! start_server; then close_firewall; exit 1; fi
@@ -197,7 +203,7 @@ if ! start_server; then close_firewall; exit 1; fi
 trap 'cleanup_all; exit 0' HUP INT TERM
 
 VPS_IP="$(curl -4 -s -m 5 https://api.ipify.org || hostname -I | awk '{print $1}')"
-echo "去本地跑本地端，VPS IP填：$VPS_IP，端口：$PORT"
+printf "去本地跑本地端，VPS IP填：%s%s%s，端口：%s\n" "$C_IP" "$VPS_IP" "$C_OFF" "$PORT"
 echo "等本地端连接，自动测回程...（测完按Ctrl+C清理，30分钟自动停）"
 
 # 等本地端连进来，自动拿来源 IP 测回程；保持运行到超时或 Ctrl+C

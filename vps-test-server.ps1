@@ -150,11 +150,12 @@ function Test-ReturnAuto($homeIp) {
     if ($hCmin2 -gt $hits) { $hits = $hCmin2; $name = "移动 CMIN2" }
     if ($hits -eq 0) { $name = "精品段" }
     Say "================================================"
-    Say "回程 $name 命中：$hits/5（本地端填 $hits）"
+    $hc = if ($hits -ge 3) { "Green" } elseif ($hits -ge 1) { "Yellow" } else { "Red" }
+    Write-Host "回程 $name 命中：" -NoNewline; Write-Host "$hits/5" -ForegroundColor $hc -NoNewline; Write-Host "（本地端填 " -NoNewline; Write-Host "$hits" -ForegroundColor $hc -NoNewline; Write-Host "）"
     Say "================================================"
 }
 
-Say "Pi节点VPS线路测试 · VPS端（Windows）"
+Write-Host "Pi节点VPS线路测试 · VPS端（Windows）" -ForegroundColor Cyan
 if (-not (Test-Admin)) {
     Say "提醒：非管理员，防火墙可能加不上，建议管理员重跑。"
 }
@@ -173,7 +174,7 @@ if (-not $vpsIp) {
         Where-Object { $_.IPAddress -notlike "169.254.*" -and $_.IPAddress -ne "127.0.0.1" } |
         Select-Object -First 1).IPAddress
 }
-Say "去本地跑本地端，VPS IP填：$vpsIp，端口：$Port"
+Write-Host "去本地跑本地端，VPS IP填：" -NoNewline; Write-Host $vpsIp -ForegroundColor Green -NoNewline; Write-Host "，端口：$Port"
 
 try {
     Say "等本地端连接，自动测回程...（测完按Ctrl+C清理，30分钟自动停）"

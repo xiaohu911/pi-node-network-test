@@ -13,10 +13,19 @@ $ErrorActionPreference = "Continue"
 $script:TmpDir = $null
 $script:RouteAdded = $false
 $script:RouteVpsIp = ""
+$script:RouteGateway = ""
+$script:ExitRouteIps = @()
 
 function Say($t) { Write-Host $t }
+function GoodColor($v,$g,$y) { if ($null -eq $v) { "Gray" } elseif ($v -ge $g) { "Green" } elseif ($v -ge $y) { "Yellow" } else { "Red" } }
+function BadColor($v,$g,$y) { if ($null -eq $v) { "Gray" } elseif ($v -le $g) { "Green" } elseif ($v -le $y) { "Yellow" } else { "Red" } }
+function SaySeg($segs) { foreach ($seg in $segs) { Write-Host $seg[0] -ForegroundColor $seg[1] -NoNewline }; Write-Host "" }
 function Step($n, $t) { Write-Host "[$n] $t" -ForegroundColor Cyan }
 function Cleanup {
+    foreach ($ip in @($script:ExitRouteIps)) {
+        if ($ip) { route delete $ip 2>$null | Out-Null }
+    }
+    $script:ExitRouteIps = @()
     if ($script:RouteAdded -and $script:RouteVpsIp) {
         route delete $script:RouteVpsIp 2>$null | Out-Null
         $script:RouteAdded = $false
@@ -28,8 +37,7 @@ function Cleanup {
     }
 }
 
-Say "Pi节点VPS线路测试 · 本地端（免安装，测完自动清理）"
-Say "前提：VPS端已运行测试脚本。"
+Write-Host "Pi节点VPS线路测试 · 本地端（免安装，测完自动清理）" -ForegroundColor Cyan
 
 function Test-Ipv4($ip) {
     if ($ip -notmatch "^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$") { return $false }
@@ -68,7 +76,7 @@ try {
             } else {
                 route add $VpsIp mask 255.255.255.255 $gw 2>$null | Out-Null
                 if ($LASTEXITCODE -eq 0) {
-                    $script:RouteAdded = $true; $script:RouteVpsIp = $VpsIp
+                    $script:RouteAdded = $true; $script:RouteVpsIp = $VpsIp; $script:RouteGateway = $gw
                     Say "已加临时直连（网关 $gw），测完自动删。"
                 } else {
                     Say "加直连失败，请关代理再测。"
@@ -84,19 +92,63 @@ try {
 Step 0 "自动识别运营商与地区"
 $exitIp = $null; $detectedIsp = ""; $detectedRegion = ""; $exitReliable = $false
 try {
-    $info = Invoke-RestMethod -Uri "http://ip-api.com/json/?lang=zh-CN" -TimeoutSec 8
-    if ($info.status -eq "success") {
-        $exitIp = $info.query
-        $blob = "$($info.isp) $($info.org) $($info.as)"
-        if ($blob -match "Unicom|China169|联通") { $detectedIsp = "联通" }
-        elseif ($blob -match "Telecom|Chinanet|电信") { $detectedIsp = "电信" }
-        elseif ($blob -match "Mobile|CMCC|移动") { $detectedIsp = "移动" }
-        if ($info.countryCode -eq "CN") { $detectedRegion = "$($info.regionName) $($info.city)".Trim(); $exitReliable = $true }
-        else { Say "出口在$($info.country)，可能开着代理，成绩不准。" }
+    if ($script:RouteAdded -and $script:RouteGateway) {
+        try {
+            $dnsIps = [System.Net.Dns]::GetHostAddresses("ip-api.com") | Where-Object { $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork } | ForEach-Object { $_.IPAddressToString } | Select-Object -Unique
+            foreach ($ip in @($dnsIps)) {
+                if (-not $ip -or $ip -eq $VpsIp) { continue }
+                # Only add if no identical /32 host route already exists; delete only routes we added.
+                $existingRoute = Get-NetRoute -DestinationPrefix "$ip/32" -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($existingRoute) { continue }
+                route add $ip mask 255.255.255.255 $script:RouteGateway 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) { $script:ExitRouteIps += $ip }
+            }
+        } catch { }
+    }
+    try {
+        $info = $null
+        try {
+            $raw = & curl.exe -s --noproxy "*" --max-time 8 "http://ip-api.com/json/?lang=zh-CN" 2>$null | Out-String
+            if ($raw) { $info = $raw | ConvertFrom-Json }
+        } catch { }
+        if (-not $info) { $info = Invoke-RestMethod -Uri "http://ip-api.com/json/?lang=zh-CN" -TimeoutSec 8 }
+        if ($info.status -eq "success") {
+            $exitIp = $info.query
+            $blob = "$($info.isp) $($info.org) $($info.as)"
+            if ($info.countryCode -eq "CN") {
+                if ($blob -match "Unicom|China169|AS4837|AS9929|联通") { $detectedIsp = "联通" }
+                elseif ($blob -match "Telecom|Chinanet|AS4134|AS4809|电信") { $detectedIsp = "电信" }
+                elseif ($blob -match "Mobile|CMCC|AS9808|AS56040|移动") { $detectedIsp = "移动" }
+                $detectedRegion = "$($info.regionName) $($info.city)".Trim(); $exitReliable = $true
+            }
+        }
+    } finally {
+        foreach ($ip in @($script:ExitRouteIps)) {
+            if ($ip) { route delete $ip 2>$null | Out-Null }
+        }
+        $script:ExitRouteIps = @()
     }
 } catch { }
 
 if (-not $Isp) { $Isp = $detectedIsp }
+$script:TraceOut = $null
+if (-not $Isp) {
+    # 出口判不出（开代理等）：跑去程路由，按精品段/骨干段自动判运营商，结果留给第2步复用
+    Say "  出口判不出运营商，看去程路由自动判（约30秒）..."
+    $script:TraceOut = tracert -d -w 1500 -h 20 $VpsIp 2>$null | Out-String
+    $cands = @(
+        @{ Pat = "59\.43\.";   Isp = "电信" },
+        @{ Pat = "218\.105\."; Isp = "联通" },
+        @{ Pat = "223\.120\."; Isp = "移动" },
+        @{ Pat = "202\.97\.";  Isp = "电信" },
+        @{ Pat = "219\.158\."; Isp = "联通" }
+    )
+    $bestIdx = -1
+    foreach ($c in $cands) {
+        $m = [regex]::Match($script:TraceOut, $c.Pat)
+        if ($m.Success -and ($bestIdx -lt 0 -or $m.Index -lt $bestIdx)) { $bestIdx = $m.Index; $Isp = $c.Isp }
+    }
+}
 if (-not $Isp) {
     $sel = Read-Host "你家宽带是哪家？1=联通 2=电信 3=移动 4=其他"
     $Isp = switch ($sel) { "1" {"联通"} "2" {"电信"} "3" {"移动"} default {"其他"} }
@@ -111,6 +163,17 @@ $premiumName, $premiumPat = switch ($Isp) {
     default { "精品段（9929/CN2/CMIN2）", "218\.105\.|59\.43\.|223\.120\." }
 }
 Say "  $Region $Isp · 标准 $premiumName"
+
+# 连不上 VPS 才提示先开 VPS 端
+try {
+    $tcp = New-Object System.Net.Sockets.TcpClient
+    $iar = $tcp.BeginConnect($VpsIp, $Port, $null, $null)
+    if (-not $iar.AsyncWaitHandle.WaitOne(3000) -or -not $tcp.Connected) { throw "timeout" }
+    $tcp.Close()
+} catch {
+    Say "连不上 VPS 测试端口 $Port：先在 VPS 上运行 VPS 端脚本，再回来测。"
+    Cleanup; exit 1
+}
 
 # ---------- 免安装：自动下载 iperf3 绿色版到临时目录 ----------
 $Iperf3 = $null
@@ -144,18 +207,39 @@ $ping = Test-Connection -ComputerName $VpsIp -Count 10 -ErrorAction SilentlyCont
 if ($ping) {
     $avg = [math]::Round(($ping | Measure-Object ResponseTime -Average).Average); $pingAvg = $avg
     $loss = 100 - $ping.Count * 10
-    Say "  平均 ${avg}ms，丢包 ${loss}%（仅参考）"
+    SaySeg @(@("  平均 ","White"),@("${avg}ms",(BadColor $avg 200 300)),@("，丢包 ","White"),@("${loss}%",(BadColor $loss 0 5)),@("（仅参考）","White"))
 } else {
     Say "  ping不通（可能禁ping），继续。"
 }
 
 # 2. 去程路由（按运营商判精品段）
-Step 2 "去程路由（判 $premiumName，约30秒）"
-$trace = tracert -d -w 1500 -h 20 $VpsIp 2>$null | Out-String
+Step 2 "去程路由（判 $premiumName）"
+if ($script:TraceOut) { $trace = $script:TraceOut }
+else { Say "  追踪中，约30秒..."; $trace = tracert -d -w 1500 -h 20 $VpsIp 2>$null | Out-String }
+# 运营商交叉验证：出口IP库判的与去程路由段冲突时，以路由段为准
+$routeCands = @(
+    @{ Pat = "59\.43\."; Isp = "电信" }, @{ Pat = "218\.105\."; Isp = "联通" },
+    @{ Pat = "223\.120\."; Isp = "移动" }, @{ Pat = "202\.97\."; Isp = "电信" },
+    @{ Pat = "219\.158\."; Isp = "联通" }
+)
+$routeIsp = ""; $bestIdx = -1
+foreach ($c in $routeCands) {
+    $m = [regex]::Match($trace, $c.Pat)
+    if ($m.Success -and ($bestIdx -lt 0 -or $m.Index -lt $bestIdx)) { $bestIdx = $m.Index; $routeIsp = $c.Isp }
+}
+if ($routeIsp -and $Isp -ne "其他" -and $routeIsp -ne $Isp) {
+    Say "  出口判$Isp、路由判$routeIsp，冲突以路由为准：$routeIsp"
+    $Isp = $routeIsp
+    $premiumName, $premiumPat = switch ($Isp) {
+        "联通" { "联通 9929", "218\.105\." }
+        "电信" { "电信 CN2", "59\.43\." }
+        "移动" { "移动 CMIN2", "223\.120\." }
+    }
+}
 $premium = ($trace -match $premiumPat)
-if ($premium) { Say "  命中 $premiumName" }
+if ($premium) { SaySeg @(@("  命中 ","White"),@($premiumName,"Green")) }
 else {
-    Say "  未见 $premiumName（普通骨干）"
+    SaySeg @(@("  未见 ","White"),@($premiumName,"Red"),@("（普通骨干）","White"))
     if ($Isp -ne "其他" -and $trace -match "218\.105\.|59\.43\.|223\.120\.") {
         Say "  路上是别家精品段，对$Isp不算数。"
     }
@@ -181,26 +265,20 @@ function Run-Iperf($argsList) {
 }
 
 # 3. UDP 双向
-Step 3 "UDP丢包（5Mbps×10秒）上行..."
+Step 3 "UDP/TCP双向测速（约40秒）..."
 $udpUp = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-t", "10")
-Say "  下行..."
-$udpDown = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-t", "10", "-R")
+ $udpDown = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-t", "10", "-R")
 $udpUpLoss = $null; $udpDownLoss = $null
-if ($udpUp -and $null -ne $udpUp.end.sum.lost_percent) { $udpUpLoss = [math]::Round($udpUp.end.sum.lost_percent, 2); Say "  UDP 上行丢包：$udpUpLoss%" }
-if ($udpDown -and $null -ne $udpDown.end.sum.lost_percent) { $udpDownLoss = [math]::Round($udpDown.end.sum.lost_percent, 2); Say "  UDP 下行丢包：$udpDownLoss%" }
-if ($null -eq $udpUpLoss -and $null -eq $udpDownLoss) {
-    Say "  UDP测不通：确认VPS端在运行、安全组放行UDP $Port。"
-}
+if ($udpUp -and $null -ne $udpUp.end.sum.lost_percent) { $udpUpLoss = [math]::Round($udpUp.end.sum.lost_percent, 2) }
+if ($udpDown -and $null -ne $udpDown.end.sum.lost_percent) { $udpDownLoss = [math]::Round($udpDown.end.sum.lost_percent, 2) }
 
-# 4. TCP 双向
-Step 4 "TCP速率/重传（10Mbps×10秒）上行..."
+# 4. TCP 双向（与UDP合并显示）
 # Windows 版 iperf3 不报发送端重传数，改读系统 TCP 计数器前后差值，实测真重传
 $tcpStatsBefore = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetTcpIPv4Statistics()
 $tcpUp = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-b", "10M", "-t", "10")
 $tcpStatsAfter = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetTcpIPv4Statistics()
 $script:TcpUpRetransDelta = $tcpStatsAfter.SegmentsRetransmitted - $tcpStatsBefore.SegmentsRetransmitted
-Say "  下行..."
-$tcpDown = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-b", "10M", "-t", "10", "-R")
+ $tcpDown = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-b", "10M", "-t", "10", "-R")
 function RetransRate($r) {
     if (-not $r) { return $null }
     $sent = $r.end.sum_sent; if (-not $sent) { return $null }
@@ -219,14 +297,7 @@ if ($null -eq $tcpUpRe -and $tcpUp -and $tcpUp.end.sum_sent.bytes -gt 0) {
     $tcpUpRe = [math]::Round(100 * $script:TcpUpRetransDelta / $estPkts, 2)
 }
 $tcpUpMbps = TcpMbps $tcpUp; $tcpDownMbps = TcpMbps $tcpDown
-if ($null -ne $tcpUpMbps) {
-    if ($null -ne $tcpUpRe) { Say "  TCP上行 $tcpUpMbps Mbps，重传约$tcpUpRe%（实测$script:TcpUpRetransDelta段）" }
-    else { Say "  TCP上行 $tcpUpMbps Mbps" }
-}
-if ($null -ne $tcpDownMbps) {
-    if ($null -ne $tcpDownRe) { Say "  TCP下行 $tcpDownMbps Mbps，重传约$tcpDownRe%" }
-    else { Say "  TCP下行 $tcpDownMbps Mbps" }
-}
+SaySeg @(@("  UDP丢包 上","White"),@("$udpUpLoss%",(BadColor $udpUpLoss 1 5)),@(" 下","White"),@("$udpDownLoss%",(BadColor $udpDownLoss 1 5)),@(" · TCP 上","White"),@("$tcpUpMbps",(GoodColor $tcpUpMbps 8 5)),@(" 下","White"),@("$tcpDownMbps Mbps",(GoodColor $tcpDownMbps 8 5)),@("，重传约","White"),@("$tcpUpRe%",(BadColor $tcpUpRe 1 5)),@("/","White"),@("$tcpDownRe%",(BadColor $tcpDownRe 1 5)))
 
 # 回程命中：未传参则向导里问
 if ($ReturnHits -lt 0) {
@@ -235,7 +306,7 @@ if ($ReturnHits -lt 0) {
 }
 
 # 5. 判读
-Step 5 "结论"
+Step 4 "结论"
 $score = 0; $reasons = @()
 if ($premium) { $score += 2; $reasons += "去程进 $premiumName" } else { $reasons += "去程未见 $premiumName" }
 if ($ReturnHits -ge 0) {
@@ -305,11 +376,11 @@ $verdictShow = $verdict
 if (-not $evening -and $verdict -eq "适合") { $verdictShow = "勉强（非晚高峰，待复测）" }
 
 Say "================================================"
-Say "结论：$verdictShow $score/9（$periodName）· $Region $Isp -> $VpsIp"
+SaySeg @(@("结论：","White"),@("$verdictShow $score/9",(GoodColor $score 7 4)),@("（$periodName）· $Region $Isp -> $VpsIp","White"))
 if ($incomplete) {
     Say "未测完：确认VPS端在运行、安全组放行TCP+UDP $Port后重测。"
 } else {
-    Say "预计昨日在线率：约 $rateLo-$rateHi（估算，非官方）"
+    SaySeg @(@("预计昨日在线率：约 ","White"),@("$rateLo-$rateHi",(GoodColor $rateLo 97.5 95)),@("（估算，非官方）","White"))
     if (-not $evening) { Say "非晚高峰，估算偏乐观，晚高峰必复测。" }
 }
 foreach ($r in $reasons) { Say "· $r" }
