@@ -182,7 +182,11 @@ if ($null -eq $udpUpLoss -and $null -eq $udpDownLoss) {
 # 4. TCP 双向
 Step 4 "TCP 双向重传率（限速 10Mbps，每向 10 秒）"
 Say "测上行..."
+# Windows 版 iperf3 不报发送端重传数，改读系统 TCP 计数器前后差值，实测真重传
+$tcpStatsBefore = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetTcpIPv4Statistics()
 $tcpUp = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-b", "10M", "-t", "10")
+$tcpStatsAfter = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetTcpIPv4Statistics()
+$script:TcpUpRetransDelta = $tcpStatsAfter.SegmentsRetransmitted - $tcpStatsBefore.SegmentsRetransmitted
 Say "测下行..."
 $tcpDown = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-b", "10M", "-t", "10", "-R")
 function RetransRate($r) {
@@ -198,10 +202,14 @@ function TcpMbps($r) {
     return [math]::Round($r.end.sum_received.bits_per_second / 1000000, 1)
 }
 $tcpUpRe = RetransRate $tcpUp; $tcpDownRe = RetransRate $tcpDown
+if ($null -eq $tcpUpRe -and $tcpUp -and $tcpUp.end.sum_sent.bytes -gt 0) {
+    $estPkts = [math]::Max(1, $tcpUp.end.sum_sent.bytes / 1460)
+    $tcpUpRe = [math]::Round(100 * $script:TcpUpRetransDelta / $estPkts, 2)
+}
 $tcpUpMbps = TcpMbps $tcpUp; $tcpDownMbps = TcpMbps $tcpDown
 if ($null -ne $tcpUpMbps) {
-    if ($null -ne $tcpUpRe) { Say "TCP 上行：实际速率 $tcpUpMbps Mbps，重传率约 $tcpUpRe%" }
-    else { Say "TCP 上行：实际速率 $tcpUpMbps Mbps（Windows 版 iperf3 不报上行重传，以速率达成判读）" }
+    if ($null -ne $tcpUpRe) { Say "TCP 上行：实际速率 $tcpUpMbps Mbps，重传率约 $tcpUpRe%（系统计数器实测，重传 $script:TcpUpRetransDelta 段）" }
+    else { Say "TCP 上行：实际速率 $tcpUpMbps Mbps" }
 }
 if ($null -ne $tcpDownMbps) {
     if ($null -ne $tcpDownRe) { Say "TCP 下行：实际速率 $tcpDownMbps Mbps，重传率约 $tcpDownRe%" }
