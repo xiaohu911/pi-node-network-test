@@ -87,15 +87,48 @@ close_firewall() {
   
 }
 
+
+# 停掉旧测试 iperf3：不依赖 pgrep/pkill（精简系统可能没装 procps），直接扫 /proc
+kill_old_iperf() {
+  local d pid cmd
+  for d in /proc/[0-9]*; do
+    pid="${d#/proc/}"
+    [ "$pid" = "$$" ] && continue
+    cmd="$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null)"
+    case "$cmd" in
+      *iperf3*" -s "*" -p $PORT "*|*iperf3*" -s "*" -p $PORT")
+        kill "$pid" 2>/dev/null ;;
+    esac
+  done
+  # 等端口释放，最多约 5 秒；还没释放就强杀
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    ss -lnt 2>/dev/null | grep -q ":$PORT " || return 0
+    sleep 0.5
+  done
+  for d in /proc/[0-9]*; do
+    pid="${d#/proc/}"
+    [ "$pid" = "$$" ] && continue
+    cmd="$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null)"
+    case "$cmd" in
+      *iperf3*" -s "*" -p $PORT "*|*iperf3*" -s "*" -p $PORT")
+        kill -9 "$pid" 2>/dev/null ;;
+    esac
+  done
+  sleep 1
+  ss -lnt 2>/dev/null | grep -q ":$PORT " && return 1 || return 0
+}
+port_busy() { ss -lnt 2>/dev/null | grep -q ":$PORT "; }
+
 stop_service() {
   if [ -f "$PIDFILE" ]; then
     kill "$(cat "$PIDFILE")" 2>/dev/null
     sleep 1
-    pkill -f "iperf3 -s -p $PORT" 2>/dev/null
+    kill_old_iperf
     echo "已停止。"
     rm -f "$PIDFILE"
   else
-    pkill -f "iperf3 -s -p $PORT" 2>/dev/null && echo "已停止。" || true
+    kill_old_iperf && echo "已停止。" || true
   fi
   close_firewall
 }
@@ -169,19 +202,12 @@ ensure_iperf3() {
 }
 
 start_server() {
-  if ss -lnt 2>/dev/null | grep -q ":$PORT "; then
-    # 占用者是 iperf3（上次测试服务没停）：自动停旧启新，小白不用手动处理
-    if pgrep -f "iperf3 -s -p $PORT" >/dev/null 2>&1; then
-      echo "重启上次测试服务..."
-      pkill -f "iperf3 -s -p $PORT" 2>/dev/null
-      # 等端口真正释放（最多约 5 秒）
-      for _ in 1 2 3 4 5 6 7 8 9 10; do
-        ss -lnt 2>/dev/null | grep -q ":$PORT " || break
-        sleep 0.5
-      done
+  if port_busy; then
+    echo "重启上次测试服务..."
+    if kill_old_iperf; then
       rm -f "$PIDFILE"
     else
-      echo "端口 $PORT 被占用，停掉占用程序后重跑。"
+      echo "端口 $PORT 被其他程序占用，停掉占用程序后重跑。"
       return 1
     fi
   fi
@@ -343,7 +369,7 @@ if [ -z "$VPS_IP" ]; then
 fi
 # 上次没停干净的旧测速/旧监听先清，免得占着端口新脚本假就绪
 [ -f "$HITS_PIDFILE" ] && kill "$(cat "$HITS_PIDFILE" 2>/dev/null)" 2>/dev/null
-pkill -f "iperf3 -s -p $PORT" 2>/dev/null
+kill_old_iperf
 sleep 1
 start_server || { close_firewall; exit 1; }
 HITS_MODE=0

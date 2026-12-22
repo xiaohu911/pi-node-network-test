@@ -336,8 +336,12 @@ function Run-Iperf($argsList) {
     for ($try = 1; $try -le 2; $try++) {
         $out = & $Iperf3 @argsList -J 2>&1 | Out-String
         $r = $null
-        try { $r = $out | ConvertFrom-Json } catch { }
-        if ($r -and $r.end -and -not $r.error) { return $r }
+        # UDP乱序警告行会污染JSON，只截JSON主体解析，警告丢弃
+        $jsonStart = $out.IndexOf("{"); $jsonEnd = $out.LastIndexOf("}")
+        if ($jsonStart -ge 0 -and $jsonEnd -gt $jsonStart) {
+            try { $r = $out.Substring($jsonStart, $jsonEnd - $jsonStart + 1) | ConvertFrom-Json } catch { }
+        }
+        if ($r -and $r.end -and (-not $r.error -or "$($r.error)" -match "OUT OF ORDER")) { return $r }
         if ($try -lt 2) {
             Start-Sleep -Seconds 3
         } elseif (-not $script:IperfFailShown) {
