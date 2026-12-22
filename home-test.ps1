@@ -199,15 +199,38 @@ try {
 } catch { }
 
 if (-not $Isp) { $Isp = $detectedIsp }
-# 去程测3次合并：单次抽签、跳点隐藏超时都会漏判精品段
+# 去程精品双判：nexttrace三协议轮换（段表+ASN），任一命中即算；没命中再tracert多轮兜底
 $script:TraceOut = ""
-for ($ti = 1; $ti -le 3; $ti++) {
-    $script:TraceOut += (tracert -d -w 1200 -h 30 $VpsIp 2>$null | Out-String) + "`n"
-    if ($script:TraceOut -match "59\.43\.|218\.105\.|210\.51\.|223\.120\.") { break }
+$premiumAny = "59\.43\.|218\.105\.|210\.51\.|223\.120\.|AS4809|AS9929|AS10099|AS58807|CN2|CMIN2"
+function Get-NextTrace {
+    $exe = Join-Path $script:TmpDir "nexttrace.exe"
+    if (Test-Path $exe) { $script:ToolCached = $true; return $exe }
+    $cmd = Get-Command nexttrace -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    try {
+        New-Item -ItemType Directory -Force $script:TmpDir | Out-Null
+        $arch = if ($env:PROCESSOR_ARCHITECTURE -match "ARM64") { "arm64" } else { "amd64" }
+        & curl.exe -sL --retry 2 --max-time 60 -o $exe "https://github.com/nxtrace/NTrace-core/releases/latest/download/nexttrace_windows_$arch.exe" 2>$null
+        if ((Test-Path $exe) -and (Get-Item $exe).Length -gt 100000) { $script:ToolCached = $true; return $exe }
+    } catch { }
+    return $null
+}
+$nt = Get-NextTrace
+if ($nt) {
+    foreach ($proto in @(@(), @("--tcp","--port","443"), @("--udp"))) {
+        try { $script:TraceOut += (& $nt --table --no-rdns -m 30 @proto $VpsIp 2>$null | Out-String) + "`n" } catch { }
+        if ($script:TraceOut -match $premiumAny) { break }
+    }
+}
+if ($script:TraceOut -notmatch $premiumAny) {
+    for ($ti = 1; $ti -le 3; $ti++) {
+        $script:TraceOut += (tracert -d -w 1200 -h 30 $VpsIp 2>$null | Out-String) + "`n"
+        if ($script:TraceOut -match $premiumAny) { break }
+    }
 }
 $routeCands = @(
-    @{ Pat = "59\.43\."; Isp = "电信" }, @{ Pat = "218\.105\."; Isp = "联通" }, @{ Pat = "210\.51\."; Isp = "联通" },
-    @{ Pat = "223\.120\."; Isp = "移动" }, @{ Pat = "202\.97\."; Isp = "电信" },
+    @{ Pat = "59\.43\.|AS4809|CN2"; Isp = "电信" }, @{ Pat = "218\.105\.|210\.51\.|AS9929|AS10099"; Isp = "联通" },
+    @{ Pat = "223\.120\.|AS58807|CMIN2"; Isp = "移动" }, @{ Pat = "202\.97\."; Isp = "电信" },
     @{ Pat = "219\.158\."; Isp = "联通" }
 )
 $routeIsp = ""; $bestIdx = -1
@@ -229,10 +252,10 @@ if ($script:ReturnHitsByIsp) {
 }
 # 按运营商定精品段标准
 $premiumName, $premiumPat = switch ($Isp) {
-    "联通" { "联通 9929", "218\.105\.|210\.51\." }
-    "电信" { "电信 CN2", "59\.43\." }
-    "移动" { "移动 CMIN2", "223\.120\." }
-    default { "精品段（9929/CN2/CMIN2）", "218\.105\.|210\.51\.|59\.43\.|223\.120\." }
+    "联通" { "联通 9929", "218\.105\.|210\.51\.|AS9929|AS10099" }
+    "电信" { "电信 CN2", "59\.43\.|AS4809|CN2" }
+    "移动" { "移动 CMIN2", "223\.120\.|AS58807|CMIN2" }
+    default { "精品段（9929/CN2/CMIN2）", "218\.105\.|210\.51\.|59\.43\.|223\.120\.|AS4809|AS9929|AS10099|AS58807|CN2|CMIN2" }
 }
 $ispFull = switch ($Isp) { "电信" {"中国电信"} "联通" {"中国联通"} "移动" {"中国移动"} default {$Isp} }
 $premiumFull = switch ($Isp) { "电信" {"中国电信 CN2"} "联通" {"中国联通 9929"} "移动" {"中国移动 CMIN2"} default {$premiumName} }

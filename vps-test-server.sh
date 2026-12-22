@@ -8,6 +8,8 @@ PORT="${PORT:-15201}"
 PIDFILE="/tmp/vps-line-test-iperf3.pid"
 MARKER="/tmp/vps-line-test-installed-by-script"
 TR_MARKER="/tmp/vps-line-test-traceroute-by-script"
+NT_BIN="/tmp/vps-line-test-nexttrace"
+NT_MARKER="/tmp/vps-line-test-nexttrace-by-script"
 LOG="/tmp/vps-line-test-iperf3.log"
 FW_MARKER="/tmp/vps-line-test-fw-by-script"
 PEERFILE="/tmp/vps-line-test-peer"
@@ -112,8 +114,9 @@ cleanup_all() {
       pkg_remove traceroute
       rm -f "$TR_MARKER"
     fi
+    if [ -f "$NT_MARKER" ]; then rm -f "$NT_BIN" "$NT_MARKER"; fi
     echo "工具已删除。"
-  elif [ -f "$MARKER" ] || [ -f "$TR_MARKER" ]; then
+  elif [ -f "$MARKER" ] || [ -f "$TR_MARKER" ] || [ -f "$NT_MARKER" ]; then
     echo "工具保留，下次免下载。"
   elif [ "$choice" = "2" ]; then
     echo "工具是系统原有，不卸载。"
@@ -200,6 +203,16 @@ peer_ip() {
   echo "$ip"
 }
 
+ensure_nexttrace() {
+  command -v nexttrace >/dev/null 2>&1 && { echo nexttrace; return; }
+  [ -x "$NT_BIN" ] && { echo "$NT_BIN"; return; }
+  local arch=""
+  case "$(uname -m)" in x86_64|amd64) arch=amd64;; aarch64|arm64) arch=arm64;; *) return;; esac
+  if curl -fsSL --retry 2 -m 60 -o "$NT_BIN" "https://github.com/nxtrace/NTrace-core/releases/latest/download/nexttrace_linux_$arch" 2>/dev/null && [ -s "$NT_BIN" ]; then
+    chmod +x "$NT_BIN"; touch "$NT_MARKER"; echo "$NT_BIN"
+  else rm -f "$NT_BIN"; fi
+}
+
 test_return_auto() {
   local HOME_IP="$1"
   if ! command -v traceroute >/dev/null 2>&1 && ! command -v tracepath >/dev/null 2>&1; then
@@ -212,20 +225,35 @@ test_return_auto() {
     return
   fi
   echo "已获取家里出口IP，测回程5次..."
-  local H9929=0 HCN2=0 HCMIN2=0 OUT i
+  local H9929=0 HCN2=0 HCMIN2=0 OUT i NT
   local VISIBLE=0
+  NT="$(ensure_nexttrace)"
   for i in 1 2 3 4 5; do
-    # ICMP/UDP/TCP轮换：单一协议跳点常被隐藏，漏判精品段
-    case $i in
-      1|4) OUT="$(timeout 30 traceroute -I -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
-      2|5) OUT="$(timeout 30 traceroute -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
-      3) OUT="$(timeout 30 traceroute -T -p 443 -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
-    esac
-    [ -z "$OUT" ] && OUT="$(timeout 30 tracepath -n -m 30 "$HOME_IP" 2>/dev/null)"
+    OUT=""
+    # nexttrace三协议轮换，段表+ASN双判，任一命中即算
+    if [ -n "$NT" ]; then
+      case $i in
+        1|4) OUT="$(timeout 40 "$NT" --table --no-rdns -m 30 "$HOME_IP" 2>/dev/null)" ;;
+        2|5) OUT="$(timeout 40 "$NT" --table --no-rdns -m 30 --tcp --port 443 "$HOME_IP" 2>/dev/null)" ;;
+        3) OUT="$(timeout 40 "$NT" --table --no-rdns -m 30 --udp "$HOME_IP" 2>/dev/null)" ;;
+      esac
+    fi
+    # nexttrace没测到精品，再用traceroute同轮兜底，不漏
+    if ! echo "$OUT" | grep -Eq '218\.105\.|210\.51\.|59\.43\.|223\.120\.|AS4809|AS9929|AS10099|AS58807|CN2|CMIN2'; then
+      local OUT2=""
+      case $i in
+        1|4) OUT2="$(timeout 30 traceroute -I -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
+        2|5) OUT2="$(timeout 30 traceroute -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
+        3) OUT2="$(timeout 30 traceroute -T -p 443 -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
+      esac
+      [ -z "$OUT2" ] && OUT2="$(timeout 30 tracepath -n -m 30 "$HOME_IP" 2>/dev/null)"
+      OUT="$OUT
+$OUT2"
+    fi
     VISIBLE=$((VISIBLE + $(echo "$OUT" | grep -oE '([0-9]+\.){3}[0-9]+' | sort -u | wc -l)))
-    echo "$OUT" | grep -Eq '(^| )(218\.105\.|210\.51\.)' && H9929=$((H9929+1))
-    echo "$OUT" | grep -Eq '(^| )59\.43\.' && HCN2=$((HCN2+1))
-    echo "$OUT" | grep -Eq '(^| )223\.120\.' && HCMIN2=$((HCMIN2+1))
+    echo "$OUT" | grep -Eq '218\.105\.|210\.51\.|AS9929|AS10099' && H9929=$((H9929+1))
+    echo "$OUT" | grep -Eq '59\.43\.|AS4809|CN2' && HCN2=$((HCN2+1))
+    echo "$OUT" | grep -Eq '223\.120\.|AS58807|CMIN2' && HCMIN2=$((HCMIN2+1))
   done
   # 哪家精品段命中最多就是哪家线路，自动识别运营商
   local HITS=$H9929 NAME="联通 9929"

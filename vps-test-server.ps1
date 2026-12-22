@@ -148,14 +148,34 @@ function Get-PeerIp {
     return $null
 }
 
+function Get-NextTrace {
+    $dir = Join-Path $env:TEMP "vps-line-test"; $exe = Join-Path $dir "nexttrace.exe"
+    if (Test-Path $exe) { return $exe }
+    $cmd = Get-Command nexttrace -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    try {
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        $arch = if ($env:PROCESSOR_ARCHITECTURE -match "ARM64") { "arm64" } else { "amd64" }
+        & curl.exe -sL --retry 2 --max-time 60 -o $exe "https://github.com/nxtrace/NTrace-core/releases/latest/download/nexttrace_windows_$arch.exe" 2>$null
+        if ((Test-Path $exe) -and (Get-Item $exe).Length -gt 100000) { return $exe }
+    } catch { }
+    return $null
+}
 function Test-ReturnAuto($homeIp) {
     Say "已获取家里出口IP，测回程5次..."
     $h9929 = 0; $hCn2 = 0; $hCmin2 = 0; $visible = 0
+    $nt = Get-NextTrace
+    $premiumAny = '218\.105\.|210\.51\.|59\.43\.|223\.120\.|AS4809|AS9929|AS10099|AS58807|CN2|CMIN2'
     for ($i = 1; $i -le 5; $i++) {
-        $out = tracert -d -h 30 -w 2000 $homeIp 2>$null | Out-String
-        if ($out -match '218\.105\.|210\.51\.') { $h9929++ }
-        if ($out -match '59\.43\.') { $hCn2++ }
-        if ($out -match '223\.120\.') { $hCmin2++ }
+        $out = ""
+        if ($nt) {
+            $proto = @(switch ($i) { 2 { @("--tcp","--port","443") } 5 { @("--tcp","--port","443") } 3 { @("--udp") } default { @() } })
+            try { $out = & $nt --table --no-rdns -m 30 @proto $homeIp 2>$null | Out-String } catch { }
+        }
+        if ($out -notmatch $premiumAny) { $out += "`n" + (tracert -d -h 30 -w 2000 $homeIp 2>$null | Out-String) }
+        if ($out -match '218\.105\.|210\.51\.|AS9929|AS10099') { $h9929++ }
+        if ($out -match '59\.43\.|AS4809|CN2') { $hCn2++ }
+        if ($out -match '223\.120\.|AS58807|CMIN2') { $hCmin2++ }
         $visible += @([regex]::Matches($out, "\d+\.\d+\.\d+\.\d+") | ForEach-Object { $_.Value } | Select-Object -Unique).Count
     }
     # 哪家精品段命中最多就是哪家线路，自动识别运营商
