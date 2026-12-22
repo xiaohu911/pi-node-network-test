@@ -127,7 +127,14 @@ if [ "${1:-}" = "stop" ]; then cleanup_all ask; exit 0; fi
 pkg_install() {
   # 全国各地 VPS 系统不一：Debian/Ubuntu、CentOS/Rocky/Alma、Alpine 都覆盖
   if command -v apt-get >/dev/null 2>&1; then
-    sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@"
+    # 先直接装：机器上有坏源（如第三方源失效）时 update 会报错，但不该拖死安装
+    if sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@"; then return 0; fi
+    # 直接装不上再更新列表，坏源报错忽略，其余源照常更新
+    sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>/tmp/vps-line-test-apt.err || true
+    if sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@"; then return 0; fi
+    echo "安装失败。常见原因：系统里有失效的第三方软件源拖累。可先删掉报错的源文件（/etc/apt/sources.list.d/ 下对应文件）再重跑。"
+    grep -m1 -E "^E:" /tmp/vps-line-test-apt.err 2>/dev/null || true
+    return 1
   elif command -v dnf >/dev/null 2>&1; then sudo_cmd dnf install -y -q "$@"
   elif command -v yum >/dev/null 2>&1; then sudo_cmd yum install -y -q "$@"
   elif command -v apk >/dev/null 2>&1; then sudo_cmd apk add --no-cache -q "$@"
