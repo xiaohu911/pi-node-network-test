@@ -7,7 +7,7 @@ set -u
 PORT="${PORT:-47101}"
 # 本地端命令固定指向本版发布提交，防 raw main 缓存下到旧版与 VPS 端端口不匹配。
 # 发版流程：先推脚本拿到提交号，再把此处与 README 同步成该提交号后二次推送（home-test 两次之间不变）。
-RELEASE_COMMIT="1823c3bd3201423b03336d86c7bb6d93c161f454"
+RELEASE_COMMIT="71ade540062e263b0444d5d57e4e6f494775bb96"
 HITS_PORT=$((PORT+1))
 PIDFILE="/tmp/vps-line-test-iperf3.pid"
 MARKER="/tmp/vps-line-test-installed-by-script"
