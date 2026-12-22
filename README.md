@@ -9,13 +9,13 @@
 VPS 是 Linux 系统，登录 VPS 后粘贴这一条：
 
 ```bash
-bash <(curl -fsSL https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@96d5d87dc2662e532f75d825213115c3dec9f782/vps-test-server.sh)
+bash <(curl -fsSL https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@2f491ecff6056b335dee8a65bf23d6c6c7acb8a6/vps-test-server.sh)
 ```
 
 VPS 是 Windows 系统，在 VPS 上右键 PowerShell，选以管理员身份运行，再粘贴这一条（这条是 VPS 端的，不是家里电脑的）：
 
 ```powershell
-curl.exe -s -o vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@96d5d87dc2662e532f75d825213115c3dec9f782/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File .\vps-test-server.ps1
+curl.exe -s -o vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@2f491ecff6056b335dee8a65bf23d6c6c7acb8a6/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File .\vps-test-server.ps1
 ```
 
 如果云平台有安全组，去控制台放行 TCP+UDP 15201 端口，来源填 0.0.0.0/0（全国各地都能连，测完自动停）。
