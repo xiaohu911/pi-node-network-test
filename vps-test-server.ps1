@@ -19,6 +19,9 @@ $script:PeerFile = Join-Path $env:TEMP "vps-line-test-peer.txt"
 $script:HitsFile = Join-Path $env:TEMP "vps-line-test-hits.txt"
 $script:HitsJob = $null
 $HitsPort = $Port + 1
+# 本地端命令固定指向本版发布提交，防 raw main 缓存下到旧版与 VPS 端端口不匹配。
+# 发版流程：先推脚本拿到提交号，再把此处与 README 同步成该提交号后二次推送（home-test 两次之间不变）。
+$ReleaseCommit = "236a73760ec3898b0624b600b0dde61cfccff521"
 $RuleTcp = "vps-line-test-$Port-tcp"
 $RuleHits = "vps-line-test-$HitsPort-tcp"
 $RuleUdp = "vps-line-test-$Port-udp"
@@ -263,7 +266,7 @@ if (-not $vpsIp) {
 try {
     Say "等本地端连接，自动测回程...（测完自动弹选项，30分钟自动停）"
     Say "本地电脑 PowerShell 粘贴运行（零输入，只看结果）："
-    Write-Host "curl.exe -s -o home-test.ps1 https://raw.githubusercontent.com/xiaohu911/pi-node-network-test/main/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\home-test.ps1 -VpsIp $vpsIp" -ForegroundColor Green
+    Write-Host "curl.exe -s -o home-test.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@$ReleaseCommit/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\home-test.ps1 -VpsIp $vpsIp" -ForegroundColor Green
     $deadline = (Get-Date).AddSeconds(1800)
     $returnDone = $false
     # 测完识别：测速连接出现过且已结束，连续 15 秒无连接/日志活动才弹。
