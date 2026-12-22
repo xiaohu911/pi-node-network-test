@@ -4,7 +4,28 @@
 
 ## 怎么测
 
+先选版本：
+
+- **国内版**：家里电脑不开代理，用这个。命令走国内镜像下载。
+- **国际版**：家里电脑开着代理，或国内版下载失败，用这个。
+
 ### 第一步：先在 VPS 上运行
+
+#### 国内版（不开代理）
+
+VPS 是 Linux 系统，登录 VPS 后粘贴这一条：
+
+```bash
+bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/xiaohu911/pi-node-network-test/main/vps-test-server.sh)
+```
+
+VPS 是 Windows 系统，在 VPS 上右键 PowerShell，选以管理员身份运行，再粘贴这一条（这条是 VPS 端的，不是家里电脑的）：
+
+```powershell
+curl.exe -s -o vps-test-server.ps1 https://gh-proxy.com/https://raw.githubusercontent.com/xiaohu911/pi-node-network-test/main/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File .\vps-test-server.ps1
+```
+
+#### 国际版（开代理）
 
 VPS 是 Linux 系统，登录 VPS 后粘贴这一条：
 
@@ -20,9 +41,25 @@ curl.exe -s -o vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node
 
 如果云平台有安全组，去控制台放行 TCP+UDP 47101 和 TCP 47102 端口，来源填 0.0.0.0/0（全国各地都能连，测完自动停）。
 
-### 第二步：复制 VPS运行窗口显示的本地命令
+### 第二步：本地端运行
 
-复制 VPS运行窗口显示的本地命令。家里电脑右键 PowerShell，选以管理员身份运行，再粘贴运行。
+家里电脑右键 PowerShell，选以管理员身份运行。
+
+#### 国内版（不开代理）
+
+把命令里的 VPS地址 换成你的 VPS 公网 IP，再粘贴运行：
+
+```powershell
+curl.exe -s -o home-test.ps1 https://gh-proxy.com/https://raw.githubusercontent.com/xiaohu911/pi-node-network-test/main/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\home-test.ps1 -VpsIp VPS地址
+```
+
+#### 国际版（开代理）
+
+复制 VPS 运行窗口显示的本地命令，粘贴运行。也可以把下面命令里的 VPS地址 换成你的 VPS 公网 IP：
+
+```powershell
+curl.exe -s -o home-test.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@2c1436bb6d994e8926f3b45e7e2c316d8aaa14de/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\home-test.ps1 -VpsIp VPS地址
+```
 
 什么都不用填，等 1-2 分钟看结果。
 
