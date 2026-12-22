@@ -165,6 +165,8 @@ function Test-ReturnAuto($homeIp) {
     Say "已获取家里出口IP，测回程5次..."
     $h9929 = 0; $hCn2 = 0; $hCmin2 = 0; $visible = 0
     $nt = Get-NextTrace
+    # Windows上nexttrace的TCP/UDP模式需要WinDivert，先初始化一次（官方--init自动配置），否则那几轮静默失败
+    if ($nt) { try { & $nt --init 2>$null | Out-Null } catch { } }
     $premiumAny = '218\.105\.|210\.51\.|59\.43\.|223\.120\.|AS4809|AS9929|AS10099|AS58807|CN2|CMIN2'
     for ($i = 1; $i -le 5; $i++) {
         $out = ""

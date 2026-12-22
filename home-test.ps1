@@ -218,6 +218,8 @@ function Get-NextTrace {
 }
 $nt = Get-NextTrace
 if ($nt) {
+    # Windows上nexttrace的TCP/UDP模式需要WinDivert，先初始化一次（官方--init自动配置），否则那两轮静默失败
+    try { & $nt --init 2>$null | Out-Null } catch { }
     foreach ($proto in @(@(), @("--tcp","--port","443"), @("--udp"))) {
         try { $script:TraceOut += (& $nt --table --no-rdns -m 30 @proto $VpsIp 2>$null | Out-String) + "`n" } catch { }
         if ($script:TraceOut -match $premiumAny) { break }
