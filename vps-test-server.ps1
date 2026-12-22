@@ -3,7 +3,7 @@
 #       自动起测试服务 -> 去本地跑本地端 -> 自动拿来源 IP 测回程 -> 保持运行。
 #       本地测完自动弹工具去留选项（默认保留免重下），也可按 Ctrl+C，或等 30 分钟自动停；防火墙规则一并恢复。
 param(
-    [int]$Port = 15201
+    [int]$Port = 47101
 )
 $ErrorActionPreference = "Continue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8

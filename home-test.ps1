@@ -3,7 +3,7 @@
 # 免安装：iperf3 绿色版下载到临时目录复用，测完可选删除/保留；不改设置、不装自启。
 param(
     [string]$VpsIp = "",
-    [int]$Port = 15201,
+    [int]$Port = 47101,
     [int]$ReturnHits = -1,   # 回程命中数 0-5，-1 表示未测
     [string]$Isp = "",       # 联通/电信/移动，留空自动识别
     [string]$Region = ""     # 省市，留空自动识别（不再手动问）
@@ -105,15 +105,14 @@ $HitsPort = $Port + 1
 $triggerTcp = $null
 if ($ReturnHits -lt 0) {
     $connected = $false
-    for ($tryN = 1; $tryN -le 15; $tryN++) {
+    for ($tryN = 1; $tryN -le 5; $tryN++) {
         try {
             $triggerTcp = New-Object System.Net.Sockets.TcpClient
             $iar = $triggerTcp.BeginConnect($VpsIp, $HitsPort, $null, $null)
-            if ($iar.AsyncWaitHandle.WaitOne(2000) -and $triggerTcp.Connected) { $connected = $true; break }
+            if ($iar.AsyncWaitHandle.WaitOne(1000) -and $triggerTcp.Connected) { $connected = $true; break }
         } catch { }
         if ($triggerTcp) { $triggerTcp.Close(); $triggerTcp = $null }
-        Write-Host ("等 VPS 端就绪... 还剩 {0} 秒" -f ((15 - $tryN) * 2))
-        Start-Sleep -Seconds 2
+        if ($tryN -lt 5) { Write-Host ("等 VPS 端就绪... 还剩 {0} 秒" -f ((5 - $tryN) * 3)); Start-Sleep -Seconds 2 }
     }
     if (-not $connected) {
         Say "连不上 VPS 测试端口：先在 VPS 上运行 VPS 端脚本，安全组放行 TCP+UDP $Port 与 TCP $HitsPort（来源 0.0.0.0/0），再回来测。"

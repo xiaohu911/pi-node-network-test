@@ -4,7 +4,7 @@
 #       自动起测试服务 -> 去本地跑本地端 -> 自动拿来源 IP 测回程 -> 保持运行。
 #       本地测完自动弹工具去留选项（默认保留免重装），也可按 Ctrl+C，或等 30 分钟自动停；防火墙规则一并恢复。
 set -u
-PORT="${PORT:-15201}"
+PORT="${PORT:-47101}"
 HITS_PORT=$((PORT+1))
 PIDFILE="/tmp/vps-line-test-iperf3.pid"
 MARKER="/tmp/vps-line-test-installed-by-script"
