@@ -213,8 +213,16 @@ test_return_auto() {
   fi
   echo "已获取家里出口IP，测回程5次..."
   local H9929=0 HCN2=0 HCMIN2=0 OUT i
+  local VISIBLE=0
   for i in 1 2 3 4 5; do
-    OUT="$(timeout 30 traceroute -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null || timeout 30 tracepath -n -m 30 "$HOME_IP" 2>/dev/null)"
+    # ICMP/UDP/TCP轮换：单一协议跳点常被隐藏，漏判精品段
+    case $i in
+      1|4) OUT="$(timeout 30 traceroute -I -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
+      2|5) OUT="$(timeout 30 traceroute -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
+      3) OUT="$(timeout 30 traceroute -T -p 443 -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
+    esac
+    [ -z "$OUT" ] && OUT="$(timeout 30 tracepath -n -m 30 "$HOME_IP" 2>/dev/null)"
+    VISIBLE=$((VISIBLE + $(echo "$OUT" | grep -oE '([0-9]+\.){3}[0-9]+' | sort -u | wc -l)))
     echo "$OUT" | grep -Eq '(^| )(218\.105\.|210\.51\.)' && H9929=$((H9929+1))
     echo "$OUT" | grep -Eq '(^| )59\.43\.' && HCN2=$((HCN2+1))
     echo "$OUT" | grep -Eq '(^| )223\.120\.' && HCMIN2=$((HCMIN2+1))
@@ -226,6 +234,8 @@ test_return_auto() {
   if [ "$HITS" -eq 0 ]; then NAME="精品段"; fi
   echo "================================================"
   if [ "$HITS" -ge 3 ]; then HC="$C_IP"; elif [ "$HITS" -ge 1 ]; then HC="$C_Y"; else HC="$C_R"; fi
+  # 可见跳点太少且零命中=测不到，传x不扣分
+  if [ "$HITS" -eq 0 ] && [ "$VISIBLE" -lt 25 ]; then echo "x" > "$HITSFILE"; echo "回程未测到（跳点隐藏，已自动传回本地端）"; echo "================================================"; return; fi
   echo "$H9929 $HCN2 $HCMIN2" > "$HITSFILE"
   echo "回程 $NAME 命中：${HC}$HITS/5${C_OFF}（已自动传回本地端）"
   echo "================================================"

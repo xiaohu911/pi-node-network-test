@@ -150,12 +150,13 @@ function Get-PeerIp {
 
 function Test-ReturnAuto($homeIp) {
     Say "已获取家里出口IP，测回程5次..."
-    $h9929 = 0; $hCn2 = 0; $hCmin2 = 0
+    $h9929 = 0; $hCn2 = 0; $hCmin2 = 0; $visible = 0
     for ($i = 1; $i -le 5; $i++) {
         $out = tracert -d -h 30 -w 2000 $homeIp 2>$null | Out-String
         if ($out -match '218\.105\.|210\.51\.') { $h9929++ }
         if ($out -match '59\.43\.') { $hCn2++ }
         if ($out -match '223\.120\.') { $hCmin2++ }
+        $visible += @([regex]::Matches($out, "\d+\.\d+\.\d+\.\d+") | ForEach-Object { $_.Value } | Select-Object -Unique).Count
     }
     # 哪家精品段命中最多就是哪家线路，自动识别运营商
     $hits = $h9929; $name = "联通 9929"
@@ -164,6 +165,7 @@ function Test-ReturnAuto($homeIp) {
     if ($hits -eq 0) { $name = "精品段" }
     Say "================================================"
     $hc = if ($hits -ge 3) { "Green" } elseif ($hits -ge 1) { "Yellow" } else { "Red" }
+    if ($hits -eq 0 -and $visible -lt 25) { Set-Content -Path $script:HitsFile -Value "x" -Encoding ASCII; Say "回程未测到（跳点隐藏，已自动传回本地端）"; Say "================================================"; return }
     Set-Content -Path $script:HitsFile -Value "$h9929 $hCn2 $hCmin2" -Encoding ASCII
     Write-Host "回程 $name 命中：" -NoNewline; Write-Host "$hits/5" -ForegroundColor $hc -NoNewline; Write-Host "（已自动传回本地端）"
     Say "================================================"

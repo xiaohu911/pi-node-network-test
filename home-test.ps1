@@ -199,7 +199,12 @@ try {
 } catch { }
 
 if (-not $Isp) { $Isp = $detectedIsp }
-$script:TraceOut = tracert -d -w 2000 -h 30 $VpsIp 2>$null | Out-String
+# 去程测3次合并：单次抽签、跳点隐藏超时都会漏判精品段
+$script:TraceOut = ""
+for ($ti = 1; $ti -le 3; $ti++) {
+    $script:TraceOut += (tracert -d -w 1200 -h 30 $VpsIp 2>$null | Out-String) + "`n"
+    if ($script:TraceOut -match "59\.43\.|218\.105\.|210\.51\.|223\.120\.") { break }
+}
 $routeCands = @(
     @{ Pat = "59\.43\."; Isp = "电信" }, @{ Pat = "218\.105\."; Isp = "联通" }, @{ Pat = "210\.51\."; Isp = "联通" },
     @{ Pat = "223\.120\."; Isp = "移动" }, @{ Pat = "202\.97\."; Isp = "电信" },
@@ -232,7 +237,9 @@ $premiumName, $premiumPat = switch ($Isp) {
 $ispFull = switch ($Isp) { "电信" {"中国电信"} "联通" {"中国联通"} "移动" {"中国移动"} default {$Isp} }
 $premiumFull = switch ($Isp) { "电信" {"中国电信 CN2"} "联通" {"中国联通 9929"} "移动" {"中国移动 CMIN2"} default {$premiumName} }
 $premium = ($script:TraceOut -match $premiumPat)
-$routeKnown = ($script:TraceOut -match "\d+\.\d+\.\d+\.\d+")
+# 可见跳点太少=测不到，不扣分；跳点够多还没精品段才算未见
+$hopIps = @([regex]::Matches($script:TraceOut, "\d+\.\d+\.\d+\.\d+") | ForEach-Object { $_.Value } | Select-Object -Unique)
+$routeKnown = ($premium -or $hopIps.Count -ge 8)
 $ispShow = if ($script:DetectedCity) { "$($script:DetectedCity)$Isp" } else { $Isp }
 $routeShow = if (-not $routeKnown) { "未测到" } elseif ($premium) { $premiumFull } else { "未见$premiumName" }
 SaySeg @(@("  运营商 ","White"),@($ispShow,"Green"),@("                路由去程  ","White"),@($routeShow,$(if ($premium) {"Green"} elseif ($routeKnown) {"Red"} else {"Gray"})))
