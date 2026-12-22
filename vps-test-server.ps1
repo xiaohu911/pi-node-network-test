@@ -21,7 +21,7 @@ $script:HitsJob = $null
 $HitsPort = $Port + 1
 # 本地端命令固定指向本版发布提交，防 raw main 缓存下到旧版与 VPS 端端口不匹配。
 # 发版流程：先推脚本拿到提交号，再把此处与 README 同步成该提交号后二次推送（home-test 两次之间不变）。
-$ReleaseCommit = "f193b2741803e8883434625692b179abb0f1fb02"
+$ReleaseCommit = "3ba00950a1d0624629779610d9a96e77bc960414"
 $RuleTcp = "vps-line-test-$Port-tcp"
 $RuleHits = "vps-line-test-$HitsPort-tcp"
 $RuleUdp = "vps-line-test-$Port-udp"
