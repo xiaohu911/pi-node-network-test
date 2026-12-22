@@ -4,7 +4,7 @@
 param(
     [string]$VpsIp = "",
     [int]$Port = 47101,
-    [int]$ReturnHits = -1,   # 回程命中数 0-5，-1 表示未测
+    [int]$ReturnHits = -1,   # 回程命中数 0-3，-1 表示未测
     [string]$Isp = "",       # 联通/电信/移动，留空自动识别
     [string]$Region = ""     # 省市，留空自动识别（不再手动问）
 )
@@ -132,7 +132,7 @@ if ($ReturnHits -lt 0) {
         $buf = New-Object byte[] 64
         $reply = ""
         $waited = 0
-        while ($waited -lt 90 -and -not $reply) {
+        while ($waited -lt 60 -and -not $reply) {
             if ($stream.DataAvailable) {
                 $n = $stream.Read($buf, 0, $buf.Length)
                 if ($n -gt 0) { $reply += [System.Text.Encoding]::ASCII.GetString($buf, 0, $n); if ($reply -match "`n") { break } }
@@ -140,12 +140,12 @@ if ($ReturnHits -lt 0) {
             Start-Sleep -Seconds 5; $waited += 5
             Write-Host ("测回程中... 已等 {0} 秒" -f $waited)
         }
-        if ($reply -match "HITS\s+([0-5])\s+([0-5])\s+([0-5])") { $script:ReturnHitsByIsp = @{ "联通"=[int]$Matches[1]; "电信"=[int]$Matches[2]; "移动"=[int]$Matches[3] }; $ReturnHits = [int]$Matches[1] }
-        elseif ($reply -match "HITS\s+([0-5])") { $ReturnHits = [int]$Matches[1] }
+        if ($reply -match "HITS\s+([0-3])\s+([0-3])\s+([0-3])") { $script:ReturnHitsByIsp = @{ "联通"=[int]$Matches[1]; "电信"=[int]$Matches[2]; "移动"=[int]$Matches[3] }; $ReturnHits = [int]$Matches[1] }
+        elseif ($reply -match "HITS\s+([0-3])") { $ReturnHits = [int]$Matches[1] }
     } catch { }
     if ($ReturnHits -lt 0) {
-        $rh = Read-Host "回程命中数没自动拿到，看 VPS 窗口填（0-5，直接回车跳过）"
-        if ($rh -match "^[0-5]$") { $ReturnHits = [int]$rh }
+        $rh = Read-Host "回程命中数没自动拿到，看 VPS 窗口填（0-3，直接回车跳过）"
+        if ($rh -match "^[0-3]$") { $ReturnHits = [int]$rh }
     }
 }
 if ($triggerTcp) { $triggerTcp.Close() }
@@ -441,15 +441,15 @@ if ($incomplete) {
     elseif ($premium) { $reasons += "去程进 $premiumName" }
     else { $reasons += "去程未见 $premiumName" }
     if ($ReturnHits -lt 0) { $reasons += "回程未测到（不计分）" }
-    else { $reasons += "回程 $premiumName 命中 $ReturnHits/5" }
+    else { $reasons += "回程 $premiumName 命中 $ReturnHits/3" }
     $reasons += "UDP 丢包率（上行$(FmtVal $udpUpLoss '%') 下行$(FmtVal $udpDownLoss '%')）$(if ($null -eq $udpUpLoss -or $null -eq $udpDownLoss) { '（未测到，不计分）' })"
     $reasons += "TCP 传输速率（上行 $(FmtVal $tcpUpMbps ' Mbps')、下行 $(FmtVal $tcpDownMbps ' Mbps')）$(if ($null -eq $tcpUpMbps -or $null -eq $tcpDownMbps) { '（未测到，不计分）' })"
 } else {
 if ($premium) { $score += 2; $reasons += "去程进 $premiumName（+2分）" } else { $reasons += "去程未见 $premiumName（0分，扣2分）" }
 if ($ReturnHits -ge 0) {
-    if ($ReturnHits -ge 3) { $score += 2; $reasons += "回程 $premiumName 命中 $ReturnHits/5（+2分）" }
-    elseif ($ReturnHits -ge 1) { $score += 1; $reasons += "回程 $premiumName 命中仅 $ReturnHits/5（混合池抽签）（+1分，扣1分）" }
-    else { $reasons += "回程 0/5 未进 $premiumName（0分，扣2分）" }
+    if ($ReturnHits -ge 2) { $score += 2; $reasons += "回程 $premiumName 命中 $ReturnHits/3（+2分）" }
+    elseif ($ReturnHits -ge 1) { $score += 1; $reasons += "回程 $premiumName 命中仅 $ReturnHits/3（混合池抽签）（+1分，扣1分）" }
+    else { $reasons += "回程 0/3 未进 $premiumName（0分，扣2分）" }
 } else { $reasons += "回程未测（VPS 端脚本里可测）（0分，扣2分）" }
 if ($null -ne $worstUdp) {
     if ($worstUdp -le 1) { $score += 3; $reasons += "UDP 丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）（+3分）" }
@@ -499,7 +499,7 @@ if ($null -ne $tcpUpMbps -and $null -ne $tcpDownMbps) {
 }
 if (-not $premium) { $dedLo += 10; $dedHi += 25 }
 if ($ReturnHits -eq 0) { $dedLo += 5; $dedHi += 15 }
-elseif ($ReturnHits -ge 1 -and $ReturnHits -lt 3) { $dedLo += 3; $dedHi += 8 }
+elseif ($ReturnHits -eq 1) { $dedLo += 3; $dedHi += 8 }
 if ($null -ne $pingAvg -and $pingAvg -gt 250) { $dedLo += 5; $dedHi += 12 }
 elseif ($null -ne $pingAvg -and $pingAvg -gt 200) { $dedLo += 2; $dedHi += 6 }
 if (-not $evening) { $dedHi += 15 }  # 非晚高峰偏乐观，下限放宽

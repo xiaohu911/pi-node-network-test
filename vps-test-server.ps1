@@ -167,33 +167,33 @@ function Get-NextTrace {
     try {
         New-Item -ItemType Directory -Force $dir | Out-Null
         $arch = if ($env:PROCESSOR_ARCHITECTURE -match "ARM64") { "arm64" } else { "amd64" }
-        & curl.exe -sL --retry 2 --max-time 60 -o $exe "https://github.com/nxtrace/NTrace-core/releases/latest/download/nexttrace_windows_$arch.exe" 2>$null
+        & curl.exe -sL --retry 1 --max-time 20 -o $exe "https://github.com/nxtrace/NTrace-core/releases/latest/download/nexttrace_windows_$arch.exe" 2>$null
         if ((Test-Path $exe) -and (Get-Item $exe).Length -gt 100000) { return $exe }
     } catch { }
     return $null
 }
 function Test-ReturnAuto($homeIp) {
-    Say "已获取家里出口IP，测回程5次..."
+    Say "已获取家里出口IP，测回程3次..."
     $h9929 = 0; $hCn2 = 0; $hCmin2 = 0; $visible = 0
     $nt = Get-NextTrace
     # Windows上nexttrace的TCP/UDP模式需要WinDivert，先初始化一次（官方--init自动配置），否则那几轮静默失败
     if ($nt) { try { & $nt --init 2>$null | Out-Null } catch { } }
     $premiumAny = '218\.105\.|210\.51\.|59\.43\.|223\.120\.|AS4809|AS9929|AS10099|AS58807|CN2|CMIN2'
-    # 5轮并行测，串行太慢本地等不到
+    # 3轮并行测，串行太慢本地等不到
     $jobs = @()
-    for ($i = 1; $i -le 5; $i++) {
+    for ($i = 1; $i -le 3; $i++) {
         $jobs += Start-Job -ScriptBlock {
             param($i, $nt, $homeIp, $premiumAny)
             $out = ""
             if ($nt) {
-                $proto = @(switch ($i) { 2 { @("--tcp","--port","443") } 5 { @("--tcp","--port","443") } 3 { @("--udp") } default { @() } })
+                $proto = @(switch ($i) { 2 { @("--tcp","--port","443") } 3 { @("--udp") } default { @() } })
                 try { $out = & $nt --table --no-rdns -m 30 @proto $homeIp 2>$null | Out-String } catch { }
             }
-            if ($out -notmatch $premiumAny) { $out += "`n" + (tracert -d -h 30 -w 2000 $homeIp 2>$null | Out-String) }
+            if ($out -notmatch $premiumAny) { $out += "`n" + (tracert -d -h 30 -w 1000 $homeIp 2>$null | Out-String) }
             $out
         } -ArgumentList $i, $nt, $homeIp, $premiumAny
     }
-    $null = Wait-Job $jobs -Timeout 80
+    $null = Wait-Job $jobs -Timeout 50
     foreach ($job in $jobs) {
         $out = (Receive-Job $job -ErrorAction SilentlyContinue | Out-String)
         Remove-Job $job -Force -ErrorAction SilentlyContinue
@@ -208,10 +208,10 @@ function Test-ReturnAuto($homeIp) {
     if ($hCmin2 -gt $hits) { $hits = $hCmin2; $name = "移动 CMIN2" }
     if ($hits -eq 0) { $name = "精品段" }
     Say "================================================"
-    $hc = if ($hits -ge 3) { "Green" } elseif ($hits -ge 1) { "Yellow" } else { "Red" }
-    if ($hits -eq 0 -and $visible -lt 25) { Set-Content -Path $script:HitsFile -Value "x" -Encoding ASCII; Say "回程未测到（跳点隐藏，已自动传回本地端）"; Say "================================================"; return }
+    $hc = if ($hits -ge 2) { "Green" } elseif ($hits -ge 1) { "Yellow" } else { "Red" }
+    if ($hits -eq 0 -and $visible -lt 15) { Set-Content -Path $script:HitsFile -Value "x" -Encoding ASCII; Say "回程未测到（跳点隐藏，已自动传回本地端）"; Say "================================================"; return }
     Set-Content -Path $script:HitsFile -Value "$h9929 $hCn2 $hCmin2" -Encoding ASCII
-    Write-Host "回程 $name 命中：" -NoNewline; Write-Host "$hits/5" -ForegroundColor $hc -NoNewline; Write-Host "（已自动传回本地端）"
+    Write-Host "回程 $name 命中：" -NoNewline; Write-Host "$hits/3" -ForegroundColor $hc -NoNewline; Write-Host "（已自动传回本地端）"
     Say "================================================"
 }
 
@@ -237,8 +237,8 @@ function Start-HitsListener {
             if (-not $client) { $listener.Stop(); return }
             $peer = $client.Client.RemoteEndPoint.Address.ToString()
             Set-Content -Path $PeerFile -Value $peer -Encoding ASCII
-            $stream = $client.GetStream(); $stream.ReadTimeout = 200000
-            $hits = "x"; $end = (Get-Date).AddSeconds(240)
+            $stream = $client.GetStream(); $stream.ReadTimeout = 120000
+            $hits = "x"; $end = (Get-Date).AddSeconds(120)
             while ((Get-Date) -lt $end) {
                 if (Test-Path $HitsFile) { $hits = (Get-Content $HitsFile -Raw).Trim(); if (-not $hits) { $hits = "x" }; break }
                 Start-Sleep -Milliseconds 500

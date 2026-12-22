@@ -94,7 +94,8 @@ kill_old_iperf() {
   for d in /proc/[0-9]*; do
     pid="${d#/proc/}"
     [ "$pid" = "$$" ] && continue
-    cmd="$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null)"
+    [ -r "$d/cmdline" ] || continue
+    cmd="$(tr '\0' ' ' 2>/dev/null < "$d/cmdline")"
     case "$cmd" in
       *iperf3*" -s "*" -p $PORT "*|*iperf3*" -s "*" -p $PORT")
         kill "$pid" 2>/dev/null ;;
@@ -109,7 +110,8 @@ kill_old_iperf() {
   for d in /proc/[0-9]*; do
     pid="${d#/proc/}"
     [ "$pid" = "$$" ] && continue
-    cmd="$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null)"
+    [ -r "$d/cmdline" ] || continue
+    cmd="$(tr '\0' ' ' 2>/dev/null < "$d/cmdline")"
     case "$cmd" in
       *iperf3*" -s "*" -p $PORT "*|*iperf3*" -s "*" -p $PORT")
         kill -9 "$pid" 2>/dev/null ;;
@@ -243,7 +245,7 @@ ensure_nexttrace() {
   [ -x "$NT_BIN" ] && { echo "$NT_BIN"; return; }
   local arch=""
   case "$(uname -m)" in x86_64|amd64) arch=amd64;; aarch64|arm64) arch=arm64;; *) return;; esac
-  if curl -fsSL --retry 2 -m 60 -o "$NT_BIN" "https://github.com/nxtrace/NTrace-core/releases/latest/download/nexttrace_linux_$arch" 2>/dev/null && [ -s "$NT_BIN" ]; then
+  if curl -fsSL --retry 1 -m 20 -o "$NT_BIN" "https://github.com/nxtrace/NTrace-core/releases/latest/download/nexttrace_linux_$arch" 2>/dev/null && [ -s "$NT_BIN" ]; then
     chmod +x "$NT_BIN"; touch "$NT_MARKER"; echo "$NT_BIN"
   else rm -f "$NT_BIN"; fi
 }
@@ -259,30 +261,30 @@ test_return_auto() {
     echo "x" > "$HITSFILE"
     return
   fi
-  echo "已获取家里出口IP，测回程5次..."
+  echo "已获取家里出口IP，测回程3次..."
   local H9929=0 HCN2=0 HCMIN2=0 OUT i NT
   local VISIBLE=0
   NT="$(ensure_nexttrace)"
-  # 5轮并行测，串行最慢要几分钟、本地等不到
+  # 3轮并行测，串行太慢本地等不到
   local RTDIR; RTDIR="$(mktemp -d)"
-  for i in 1 2 3 4 5; do
+  for i in 1 2 3; do
     (
       OUT=""
       if [ -n "$NT" ]; then
         case $i in
-          1|4) OUT="$(timeout 25 "$NT" --table --no-rdns -m 30 "$HOME_IP" 2>/dev/null)" ;;
-          2|5) OUT="$(timeout 25 "$NT" --table --no-rdns -m 30 --tcp --port 443 "$HOME_IP" 2>/dev/null)" ;;
-          3) OUT="$(timeout 25 "$NT" --table --no-rdns -m 30 --udp "$HOME_IP" 2>/dev/null)" ;;
+          1) OUT="$(timeout 15 "$NT" --table --no-rdns -m 30 "$HOME_IP" 2>/dev/null)" ;;
+          2) OUT="$(timeout 15 "$NT" --table --no-rdns -m 30 --tcp --port 443 "$HOME_IP" 2>/dev/null)" ;;
+          3) OUT="$(timeout 15 "$NT" --table --no-rdns -m 30 --udp "$HOME_IP" 2>/dev/null)" ;;
         esac
       fi
       if ! echo "$OUT" | grep -Eq '218\.105\.|210\.51\.|59\.43\.|223\.120\.|AS4809|AS9929|AS10099|AS58807|CN2|CMIN2'; then
         OUT2=""
         case $i in
-          1|4) OUT2="$(timeout 20 traceroute -I -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
-          2|5) OUT2="$(timeout 20 traceroute -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
-          3) OUT2="$(timeout 20 traceroute -T -p 443 -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
+          1) OUT2="$(timeout 12 traceroute -I -n -w 1 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
+          2) OUT2="$(timeout 12 traceroute -n -w 1 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
+          3) OUT2="$(timeout 12 traceroute -T -p 443 -n -w 1 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
         esac
-        [ -z "$OUT2" ] && OUT2="$(timeout 20 tracepath -n -m 30 "$HOME_IP" 2>/dev/null)"
+        [ -z "$OUT2" ] && OUT2="$(timeout 12 tracepath -n -m 30 "$HOME_IP" 2>/dev/null)"
         OUT="$OUT
 $OUT2"
       fi
@@ -290,7 +292,7 @@ $OUT2"
     ) &
   done
   wait
-  for i in 1 2 3 4 5; do
+  for i in 1 2 3; do
     OUT="$(cat "$RTDIR/$i" 2>/dev/null)"
     VISIBLE=$((VISIBLE + $(echo "$OUT" | grep -oE '([0-9]+\.){3}[0-9]+' | sort -u | wc -l)))
     echo "$OUT" | grep -Eq '218\.105\.|210\.51\.|AS9929|AS10099' && H9929=$((H9929+1))
@@ -304,11 +306,11 @@ $OUT2"
   if [ "$HCMIN2" -gt "$HITS" ]; then HITS=$HCMIN2; NAME="移动 CMIN2"; fi
   if [ "$HITS" -eq 0 ]; then NAME="精品段"; fi
   echo "================================================"
-  if [ "$HITS" -ge 3 ]; then HC="$C_IP"; elif [ "$HITS" -ge 1 ]; then HC="$C_Y"; else HC="$C_R"; fi
+  if [ "$HITS" -ge 2 ]; then HC="$C_IP"; elif [ "$HITS" -ge 1 ]; then HC="$C_Y"; else HC="$C_R"; fi
   # 可见跳点太少且零命中=测不到，传x不扣分
-  if [ "$HITS" -eq 0 ] && [ "$VISIBLE" -lt 25 ]; then echo "x" > "$HITSFILE"; echo "回程未测到（跳点隐藏，已自动传回本地端）"; echo "================================================"; return; fi
+  if [ "$HITS" -eq 0 ] && [ "$VISIBLE" -lt 15 ]; then echo "x" > "$HITSFILE"; echo "回程未测到（跳点隐藏，已自动传回本地端）"; echo "================================================"; return; fi
   echo "$H9929 $HCN2 $HCMIN2" > "$HITSFILE"
-  echo "回程 $NAME 命中：${HC}$HITS/5${C_OFF}（已自动传回本地端）"
+  echo "回程 $NAME 命中：${HC}$HITS/3${C_OFF}（已自动传回本地端）"
   echo "================================================"
 }
 
@@ -336,8 +338,8 @@ while time.time()<deadline:
     c.close()
 if conn is None: raise SystemExit
 open(peerf,"w").write(addr[0])
-conn.settimeout(200)
-hits="x"; end=time.time()+240
+conn.settimeout(120)
+hits="x"; end=time.time()+120
 while time.time()<end:
     if os.path.exists(hitsf):
         hits=open(hitsf).read().strip() or "x"; break
