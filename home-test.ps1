@@ -16,6 +16,7 @@ $script:ToolChoiceAsked = $false
 $script:RouteAdded = $false
 $script:RouteVpsIp = ""
 $script:RouteGateway = ""
+$script:RouteLocalIp = ""
 $script:ExitRouteIps = @()
 $script:ExitRouteGateway = ""
 
@@ -39,7 +40,7 @@ function Cleanup([bool]$RemoveTool = $false) {
     }
     $script:ExitRouteIps = @(); $script:ExitRouteGateway = ""
     if ($script:RouteAdded -and $script:RouteVpsIp) {
-        route delete $script:RouteVpsIp 2>$null | Out-Null
+        Remove-NetRoute -DestinationPrefix "$($script:RouteVpsIp)/32" -Confirm:$false -ErrorAction SilentlyContinue
         $script:RouteAdded = $false
         
     }
@@ -76,9 +77,9 @@ try {
         $ans = Read-Host "加临时直连测吗？Y=加（推荐） N=不加，直接回车=加"
         if ($ans -notmatch "^[Nn]") {
             $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-            $gw = $null
+            $gw = $null; $phys = $null
             $cfgs = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq "Up" -and $_.InterfaceAlias -notmatch "TAP|OpenVPN|WireGuard|Wintun|TUN|sing|mihomo|clash|v2ray|Tailscale|Meta|Virtual|Hyper-V|Loopback" }
-            foreach ($c in ($cfgs | Sort-Object { $_.IPv4Interface.InterfaceMetric })) { $gw = $c.IPv4DefaultGateway.NextHop; if ($gw) { break } }
+            foreach ($c in ($cfgs | Sort-Object { $_.IPv4Interface.InterfaceMetric })) { $gw = $c.IPv4DefaultGateway.NextHop; if ($gw) { $phys = $c; break } }
             if (-not $isAdmin) {
                 Say "需管理员PowerShell重跑；"
                 if ($gw) { Say "或手动执行：route add $VpsIp mask 255.255.255.255 $gw （测完 route delete $VpsIp）" }
@@ -86,11 +87,16 @@ try {
             } elseif (-not $gw) {
                 Say "没找到网关，加不了直连，请关代理再测。"
             } else {
-                route add $VpsIp mask 255.255.255.255 $gw 2>$null | Out-Null
-                if ($LASTEXITCODE -eq 0) {
+                # 明确绑物理网卡加/32路由，添加后验证实际出口网卡，不靠猜
+                Remove-NetRoute -DestinationPrefix "$VpsIp/32" -Confirm:$false -ErrorAction SilentlyContinue
+                New-NetRoute -DestinationPrefix "$VpsIp/32" -InterfaceIndex $phys.InterfaceIndex -NextHop $gw -RouteMetric 1 -ErrorAction SilentlyContinue | Out-Null
+                $check = Find-NetRoute -RemoteIPAddress $VpsIp -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($check -and $check.InterfaceIndex -eq $phys.InterfaceIndex) {
                     $script:RouteAdded = $true; $script:RouteVpsIp = $VpsIp; $script:RouteGateway = $gw
+                    $script:RouteLocalIp = "$(@($phys.IPv4Address)[0].IPAddress)"
                     Say "已加临时直连（网关 $gw），测完自动删。"
                 } else {
+                    Remove-NetRoute -DestinationPrefix "$VpsIp/32" -Confirm:$false -ErrorAction SilentlyContinue
                     Say "加直连失败，请关代理再测。"
                 }
             }
@@ -324,18 +330,22 @@ if ($ping) {
 }
 
 function Run-Iperf($argsList) {
-    # iperf3 服务端一次只接一项测试，上一项没释放干净时下一项会撞忙碌；
-    # 自动等几秒重试，最多 3 次，不用用户手动重跑整套。
-    for ($try = 1; $try -le 3; $try++) {
-        $out = & $Iperf3 @argsList --connect-timeout 5000 -J 2>&1 | Out-String
+    # 本地iperf3是3.1.3，不支持--connect-timeout（3.2才有），加了每项直接被拒。
+    # 加了临时直连就绑物理网卡源地址，确保测速真走直连不进隧道。
+    if ($script:RouteLocalIp) { $argsList = @($argsList) + @("-B", $script:RouteLocalIp) }
+    for ($try = 1; $try -le 2; $try++) {
+        $out = & $Iperf3 @argsList -J 2>&1 | Out-String
         $r = $null
         try { $r = $out | ConvertFrom-Json } catch { }
         if ($r -and $r.end -and -not $r.error) { return $r }
-        if ($try -lt 3) {
+        if ($try -lt 2) {
             Start-Sleep -Seconds 3
         } elseif (-not $script:IperfFailShown) {
             $script:IperfFailShown = $true
-            Say "  测速连接失败，检查VPS端是否还在运行。"
+            $errLine = ""
+            if ($r -and $r.error) { $errLine = "$($r.error)" }
+            else { $errLine = (($out -split "`n") | Where-Object { $_.Trim() } | Select-Object -First 1) }
+            Say "  测速连接失败：$errLine"
         }
     }
     return $null
@@ -359,14 +369,14 @@ function UdpLoss($r) {
     return $null
 }
 function Run-Udp($reverse) {
-    # 下行UDP偶发整轮无结果（NAT/防火墙/服务端没释放），自动重试最多3轮；
+    # 下行UDP偶发整轮无结果，自动重试最多2轮；
     # 包长1200避免大包分片被各地网络丢弃误判。
-    for ($attempt = 1; $attempt -le 3; $attempt++) {
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
         $argsList = @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-l", "1200", "-t", "10")
         if ($reverse) { $argsList += "-R" }
         $loss = UdpLoss (Run-Iperf $argsList)
         if ($null -ne $loss) { return $loss }
-        if ($attempt -lt 3) {
+        if ($attempt -lt 2) {
             Say "  UDP$(if ($reverse) { '下行' } else { '上行' })未测到，自动重试..."
             Start-Sleep -Seconds 3
         }
