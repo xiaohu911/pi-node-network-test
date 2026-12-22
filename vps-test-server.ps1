@@ -3,7 +3,8 @@
 #       自动起测试服务 -> 去本地跑本地端 -> 自动拿来源 IP 测回程 -> 保持运行。
 #       本地测完自动弹工具去留选项（默认保留免重下），也可按 Ctrl+C，或等 30 分钟自动停；防火墙规则一并恢复。
 param(
-    [int]$Port = 47101
+    [int]$Port = 47101,
+    [string]$Edition = "intl"  # domestic=国内版只打印国内版本地命令，intl=国际版
 )
 $ErrorActionPreference = "Continue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -277,8 +278,13 @@ if (-not $vpsIp) {
 }
 try {
     Say "等本地端连接，自动测回程...（测完自动弹选项，30分钟自动停）"
-    Say "本地电脑 PowerShell 粘贴运行（零输入，只看结果）："
-    Write-Host "curl.exe -s -o home-test.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@$ReleaseCommit/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\home-test.ps1 -VpsIp $vpsIp" -ForegroundColor Green
+    if ($Edition -eq "domestic") {
+        Say "本地电脑 PowerShell 粘贴运行（国内版，不开代理，零输入，只看结果）："
+        Write-Host "curl.exe -s -o home-test.ps1 https://gh-proxy.com/https://raw.githubusercontent.com/xiaohu911/pi-node-network-test/$ReleaseCommit/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\home-test.ps1 -VpsIp $vpsIp" -ForegroundColor Green
+    } else {
+        Say "本地电脑 PowerShell 粘贴运行（国际版，开代理，零输入，只看结果）："
+        Write-Host "curl.exe -s -o home-test.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@$ReleaseCommit/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\home-test.ps1 -VpsIp $vpsIp" -ForegroundColor Green
+    }
     $deadline = (Get-Date).AddSeconds(1800)
     $returnDone = $false
     # 测完识别：测速连接出现过且已结束，连续 15 秒无连接/日志活动才弹。

@@ -16,13 +16,13 @@
 VPS 是 Linux 系统，登录 VPS 后粘贴这一条：
 
 ```bash
-bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/xiaohu911/pi-node-network-test/main/vps-test-server.sh)
+bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/xiaohu911/pi-node-network-test/main/vps-test-server.sh) domestic
 ```
 
 VPS 是 Windows 系统，在 VPS 上右键 PowerShell，选以管理员身份运行，再粘贴这一条（这条是 VPS 端的，不是家里电脑的）：
 
 ```powershell
-curl.exe -s -o vps-test-server.ps1 https://gh-proxy.com/https://raw.githubusercontent.com/xiaohu911/pi-node-network-test/main/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File .\vps-test-server.ps1
+curl.exe -s -o vps-test-server.ps1 https://gh-proxy.com/https://raw.githubusercontent.com/xiaohu911/pi-node-network-test/main/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File .\vps-test-server.ps1 -Edition domestic
 ```
 
 #### 国际版（开代理）
@@ -30,13 +30,13 @@ curl.exe -s -o vps-test-server.ps1 https://gh-proxy.com/https://raw.githubuserco
 VPS 是 Linux 系统，登录 VPS 后粘贴这一条：
 
 ```bash
-bash <(curl -fsSL https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@2c1436bb6d994e8926f3b45e7e2c316d8aaa14de/vps-test-server.sh)
+bash <(curl -fsSL https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@2c1436bb6d994e8926f3b45e7e2c316d8aaa14de/vps-test-server.sh) intl
 ```
 
 VPS 是 Windows 系统，在 VPS 上右键 PowerShell，选以管理员身份运行，再粘贴这一条（这条是 VPS 端的，不是家里电脑的）：
 
 ```powershell
-curl.exe -s -o vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@2c1436bb6d994e8926f3b45e7e2c316d8aaa14de/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File .\vps-test-server.ps1
+curl.exe -s -o vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@2c1436bb6d994e8926f3b45e7e2c316d8aaa14de/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File .\vps-test-server.ps1 -Edition intl
 ```
 
 如果云平台有安全组，去控制台放行 TCP+UDP 47101 和 TCP 47102 端口，来源填 0.0.0.0/0（全国各地都能连，测完自动停）。
@@ -47,7 +47,7 @@ curl.exe -s -o vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node
 
 #### 国内版（不开代理）
 
-把命令里的 VPS地址 换成你的 VPS 公网 IP，再粘贴运行：
+复制 VPS 运行窗口显示的国内版本地命令，粘贴运行。也可以把下面命令里的 VPS地址 换成你的 VPS 公网 IP：
 
 ```powershell
 curl.exe -s -o home-test.ps1 https://gh-proxy.com/https://raw.githubusercontent.com/xiaohu911/pi-node-network-test/main/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\home-test.ps1 -VpsIp VPS地址
@@ -55,7 +55,7 @@ curl.exe -s -o home-test.ps1 https://gh-proxy.com/https://raw.githubusercontent.
 
 #### 国际版（开代理）
 
-复制 VPS 运行窗口显示的本地命令，粘贴运行。也可以把下面命令里的 VPS地址 换成你的 VPS 公网 IP：
+复制 VPS 运行窗口显示的国际版本地命令，粘贴运行。也可以把下面命令里的 VPS地址 换成你的 VPS 公网 IP：
 
 ```powershell
 curl.exe -s -o home-test.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@2c1436bb6d994e8926f3b45e7e2c316d8aaa14de/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\home-test.ps1 -VpsIp VPS地址

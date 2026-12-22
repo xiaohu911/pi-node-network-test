@@ -5,6 +5,7 @@
 #       本地测完自动弹工具去留选项（默认保留免重装），也可按 Ctrl+C，或等 30 分钟自动停；防火墙规则一并恢复。
 set -u
 PORT="${PORT:-47101}"
+EDITION="${1:-intl}"  # domestic=国内版只打印国内版本地命令，intl=国际版
 # 本地端命令固定指向本版发布提交，防 raw main 缓存下到旧版与 VPS 端端口不匹配。
 # 发版流程：先推脚本拿到提交号，再把此处与 README 同步成该提交号后二次推送（home-test 两次之间不变）。
 RELEASE_COMMIT="2c1436bb6d994e8926f3b45e7e2c316d8aaa14de"
@@ -388,8 +389,13 @@ start_server || { close_firewall; exit 1; }
 HITS_MODE=0
 start_hits_listener && HITS_MODE=1
 echo "等本地端连接，自动测回程...（测完自动弹选项，30分钟自动停）"
-echo "本地电脑 PowerShell 粘贴运行（零输入，只看结果）："
-printf "%scurl.exe -s -o home-test.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@$RELEASE_COMMIT/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\\home-test.ps1 -VpsIp %s%s\n" "$C_IP" "$VPS_IP" "$C_OFF"
+if [ "$EDITION" = "domestic" ]; then
+  echo "本地电脑 PowerShell 粘贴运行（国内版，不开代理，零输入，只看结果）："
+  printf "%scurl.exe -s -o home-test.ps1 https://gh-proxy.com/https://raw.githubusercontent.com/xiaohu911/pi-node-network-test/$RELEASE_COMMIT/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\\home-test.ps1 -VpsIp %s%s\n" "$C_IP" "$VPS_IP" "$C_OFF"
+else
+  echo "本地电脑 PowerShell 粘贴运行（国际版，开代理，零输入，只看结果）："
+  printf "%scurl.exe -s -o home-test.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@$RELEASE_COMMIT/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\\home-test.ps1 -VpsIp %s%s\n" "$C_IP" "$VPS_IP" "$C_OFF"
+fi
 
 # 等本地端连进来，自动拿来源 IP 测回程；本地测完自动弹工具去留选项
 # 测完识别：测速连接出现过且已结束，连续 15 秒无已建立连接、iperf3 日志无新活动才弹。
