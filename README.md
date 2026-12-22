@@ -9,16 +9,16 @@
 VPS 是 Linux 系统，登录 VPS 后粘贴这一条：
 
 ```bash
-bash <(curl -fsSL https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@51e90ca8e95df9b1e73edbf79bbbe0fffc14d370/vps-test-server.sh)
+bash <(curl -fsSL https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@d5b12dd1de49c62b7ab7c742dce8289b54907efe/vps-test-server.sh)
 ```
 
 VPS 是 Windows 系统，在 VPS 上右键 PowerShell，选以管理员身份运行，再粘贴这一条（这条是 VPS 端的，不是家里电脑的）：
 
 ```powershell
-curl.exe -s -o vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@51e90ca8e95df9b1e73edbf79bbbe0fffc14d370/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File .\vps-test-server.ps1
+curl.exe -s -o vps-test-server.ps1 https://cdn.jsdelivr.net/gh/xiaohu911/pi-node-network-test@d5b12dd1de49c62b7ab7c742dce8289b54907efe/vps-test-server.ps1; powershell -ExecutionPolicy Bypass -File .\vps-test-server.ps1
 ```
 
-如果云平台有安全组，去控制台放行 TCP+UDP 15201 端口，来源填 0.0.0.0/0（全国各地都能连，测完自动停）。
+如果云平台有安全组，去控制台放行 TCP+UDP 15201 和 TCP 15202 端口，来源填 0.0.0.0/0（全国各地都能连，测完自动停）。
 
 ### 第二步：复制 VPS运行窗口显示的本地命令
 
