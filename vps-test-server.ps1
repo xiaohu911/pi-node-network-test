@@ -167,7 +167,7 @@ function Get-NextTrace {
     try {
         New-Item -ItemType Directory -Force $dir | Out-Null
         $arch = if ($env:PROCESSOR_ARCHITECTURE -match "ARM64") { "arm64" } else { "amd64" }
-        & curl.exe -sL --retry 1 --max-time 20 -o $exe "https://github.com/nxtrace/NTrace-core/releases/latest/download/nexttrace_windows_$arch.exe" 2>$null
+        & curl.exe -sL --retry 1 --max-time 10 -o $exe "https://github.com/nxtrace/NTrace-core/releases/latest/download/nexttrace_windows_$arch.exe" 2>$null
         if ((Test-Path $exe) -and (Get-Item $exe).Length -gt 100000) { return $exe }
     } catch { }
     return $null
@@ -189,11 +189,11 @@ function Test-ReturnAuto($homeIp) {
                 $proto = @(switch ($i) { 2 { @("--tcp","--port","443") } 3 { @("--udp") } default { @() } })
                 try { $out = & $nt --table --no-rdns -m 30 @proto $homeIp 2>$null | Out-String } catch { }
             }
-            if ($out -notmatch $premiumAny) { $out += "`n" + (tracert -d -h 30 -w 1000 $homeIp 2>$null | Out-String) }
+            if ($out -notmatch $premiumAny) { $out += "`n" + (tracert -d -h 30 -w 500 $homeIp 2>$null | Out-String) }
             $out
         } -ArgumentList $i, $nt, $homeIp, $premiumAny
     }
-    $null = Wait-Job $jobs -Timeout 50
+    $null = Wait-Job $jobs -Timeout 35
     foreach ($job in $jobs) {
         $out = (Receive-Job $job -ErrorAction SilentlyContinue | Out-String)
         Remove-Job $job -Force -ErrorAction SilentlyContinue
@@ -222,29 +222,30 @@ function Start-HitsListener {
         try {
             $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Any, $Port)
             $listener.Start()
-            $client = $null; $deadline = (Get-Date).AddSeconds(1800)
-            while ((Get-Date) -lt $deadline -and -not $client) {
+            $deadline = (Get-Date).AddSeconds(1800)
+            # 循环接待：本地超时断开后可重连取结果
+            while ((Get-Date) -lt $deadline) {
                 $accept = $listener.AcceptTcpClientAsync()
                 if (-not $accept.Wait(1800000)) { break }
-                $cand = $accept.Result
+                $client = $accept.Result
                 try {
-                    $cs = $cand.GetStream(); $cs.ReadTimeout = 5000
+                    $cs = $client.GetStream(); $cs.ReadTimeout = 5000
                     $buf = New-Object byte[] 64; $n = $cs.Read($buf, 0, $buf.Length)
                     $hello = [System.Text.Encoding]::ASCII.GetString($buf, 0, $n)
-                    if ($hello.StartsWith("HITS")) { $client = $cand } else { $cand.Close() }
-                } catch { $cand.Close() }
+                    if (-not $hello.StartsWith("HITS")) { $client.Close(); continue }
+                } catch { $client.Close(); continue }
+                $peer = $client.Client.RemoteEndPoint.Address.ToString()
+                Set-Content -Path $PeerFile -Value $peer -Encoding ASCII
+                $hits = $null; $end = (Get-Date).AddSeconds(180)
+                while ((Get-Date) -lt $end) {
+                    if (Test-Path $HitsFile) { $v = (Get-Content $HitsFile -Raw -ErrorAction SilentlyContinue); if ($v -and $v.Trim()) { $hits = $v.Trim(); break } }
+                    Start-Sleep -Milliseconds 500
+                }
+                if (-not $hits) { $hits = "x" }
+                try { $bytes = [System.Text.Encoding]::ASCII.GetBytes("HITS $hits`n"); $cs.Write($bytes, 0, $bytes.Length) } catch { }
+                $client.Close()
             }
-            if (-not $client) { $listener.Stop(); return }
-            $peer = $client.Client.RemoteEndPoint.Address.ToString()
-            Set-Content -Path $PeerFile -Value $peer -Encoding ASCII
-            $stream = $client.GetStream(); $stream.ReadTimeout = 120000
-            $hits = "x"; $end = (Get-Date).AddSeconds(120)
-            while ((Get-Date) -lt $end) {
-                if (Test-Path $HitsFile) { $hits = (Get-Content $HitsFile -Raw).Trim(); if (-not $hits) { $hits = "x" }; break }
-                Start-Sleep -Milliseconds 500
-            }
-            try { $bytes = [System.Text.Encoding]::ASCII.GetBytes("HITS $hits`n"); $stream.Write($bytes, 0, $bytes.Length) } catch { }
-            $client.Close(); $listener.Stop()
+            $listener.Stop()
         } catch { }
     } -ArgumentList $HitsPort, $script:PeerFile, $script:HitsFile
     # 确认真在监听再报就绪，任务活着不等于端口开着

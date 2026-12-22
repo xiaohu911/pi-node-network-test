@@ -106,9 +106,37 @@ try {
     }
 } catch { }
 
-# 零输入：VPS端 iperf3 已在 $Port 监听，回程命中走下一个端口并行传回。
+# 零输入：先连回程通道触发 VPS 测回程，不在这里干等；其他项测完再取结果。
 $HitsPort = $Port + 1
 $triggerTcp = $null
+$script:HitsPending = $false
+function Read-HitsReply($tcp, $waitSec) {
+    if (-not $tcp) { return $null }
+    try {
+        $stream = $tcp.GetStream(); $buf = New-Object byte[] 64; $reply = ""; $waited = 0
+        while ($waited -lt $waitSec) {
+            if ($stream.DataAvailable) {
+                $n = $stream.Read($buf, 0, $buf.Length)
+                if ($n -gt 0) { $reply += [System.Text.Encoding]::ASCII.GetString($buf, 0, $n); if ($reply -match "`n") { break } }
+                elseif ($reply) { break }
+            }
+            Start-Sleep -Milliseconds 500; $waited += 0.5
+        }
+        # 最后一刻到达的数据也读掉，防等满超时正好错过
+        while ($stream.DataAvailable) {
+            $n = $stream.Read($buf, 0, $buf.Length)
+            if ($n -le 0) { break }
+            $reply += [System.Text.Encoding]::ASCII.GetString($buf, 0, $n)
+        }
+        if ($reply) { return $reply }
+    } catch { }
+    return $null
+}
+function Apply-HitsReply($reply) {
+    if ($reply -match "HITS\s+([0-3])\s+([0-3])\s+([0-3])") { $script:ReturnHitsByIsp = @{ "联通"=[int]$Matches[1]; "电信"=[int]$Matches[2]; "移动"=[int]$Matches[3] }; return $true }
+    if ($reply -match "HITS\s+([0-3])") { $script:ReturnHits = [int]$Matches[1]; return $true }
+    return $false
+}
 if ($ReturnHits -lt 0) {
     $connected = $false
     for ($tryN = 1; $tryN -le 5; $tryN++) {
@@ -129,26 +157,9 @@ if ($ReturnHits -lt 0) {
         $stream = $triggerTcp.GetStream()
         $hello = [System.Text.Encoding]::ASCII.GetBytes("HITS`n")
         $stream.Write($hello, 0, $hello.Length)
-        $buf = New-Object byte[] 64
-        $reply = ""
-        $waited = 0
-        while ($waited -lt 60 -and -not $reply) {
-            if ($stream.DataAvailable) {
-                $n = $stream.Read($buf, 0, $buf.Length)
-                if ($n -gt 0) { $reply += [System.Text.Encoding]::ASCII.GetString($buf, 0, $n); if ($reply -match "`n") { break } }
-            }
-            Start-Sleep -Seconds 5; $waited += 5
-            Write-Host ("测回程中... 已等 {0} 秒" -f $waited)
-        }
-        if ($reply -match "HITS\s+([0-3])\s+([0-3])\s+([0-3])") { $script:ReturnHitsByIsp = @{ "联通"=[int]$Matches[1]; "电信"=[int]$Matches[2]; "移动"=[int]$Matches[3] }; $ReturnHits = [int]$Matches[1] }
-        elseif ($reply -match "HITS\s+([0-3])") { $ReturnHits = [int]$Matches[1] }
+        $script:HitsPending = $true
     } catch { }
-    if ($ReturnHits -lt 0) {
-        $rh = Read-Host "回程命中数没自动拿到，看 VPS 窗口填（0-3，直接回车跳过）"
-        if ($rh -match "^[0-3]$") { $ReturnHits = [int]$rh }
-    }
 }
-if ($triggerTcp) { $triggerTcp.Close() }
 
 # ---------- 第 0 步：运营商/地区/公网检测 ----------
 Step 1 "自动识别运营商与地区（约30秒）"
@@ -429,6 +440,34 @@ if ($null -ne $tcpUpMbps -and $tcpUpMbps -lt 1) {
 }
 function FmtVal($v, $unit) { if ($null -eq $v) { "未测到" } else { "$v$unit" } }
 SaySeg @(@("  UDP丢包 上行","White"),@((FmtVal $udpUpLoss "%"),(BadColor $udpUpLoss 1 5)),@(" 下行","White"),@((FmtVal $udpDownLoss "%"),(BadColor $udpDownLoss 1 5)),@(" · TCP 上行","White"),@((FmtVal $tcpUpMbps " Mbps"),(GoodColor $tcpUpMbps 8 5)),@(" 下行","White"),@((FmtVal $tcpDownMbps " Mbps"),(GoodColor $tcpDownMbps 8 5)),@("，重传约上行 ","White"),@((FmtVal $tcpUpRe "%"),(BadColor $tcpUpRe 1 5)),@("/下行 ","White"),@((FmtVal $tcpDownRe "%"),(BadColor $tcpDownRe 1 5)))
+
+# 其他项测完再取回程结果：这时 VPS 早测完了，基本秒回；原连接断了就重连取
+if ($script:HitsPending -and -not $script:ReturnHitsByIsp -and $ReturnHits -lt 0) {
+    $reply = Read-HitsReply $triggerTcp 30
+    if (-not (Apply-HitsReply $reply)) {
+        if ($triggerTcp) { $triggerTcp.Close(); $triggerTcp = $null }
+        try {
+            $retryTcp = New-Object System.Net.Sockets.TcpClient
+            $iar = $retryTcp.BeginConnect($VpsIp, $HitsPort, $null, $null)
+            if ($iar.AsyncWaitHandle.WaitOne(3000) -and $retryTcp.Connected) {
+                $rs = $retryTcp.GetStream(); $hello = [System.Text.Encoding]::ASCII.GetBytes("HITS`n")
+                $rs.Write($hello, 0, $hello.Length)
+                $reply = Read-HitsReply $retryTcp 60
+                $null = Apply-HitsReply $reply
+            }
+            $retryTcp.Close()
+        } catch { }
+    }
+    if ($script:ReturnHitsByIsp) {
+        if ($script:ReturnHitsByIsp.ContainsKey($Isp)) { $ReturnHits = $script:ReturnHitsByIsp[$Isp] }
+        else { $ReturnHits = ($script:ReturnHitsByIsp.Values | Measure-Object -Maximum).Maximum }
+    }
+    if ($ReturnHits -lt 0) {
+        $rh = Read-Host "回程命中数没自动拿到，看 VPS 窗口填（0-3，直接回车跳过）"
+        if ($rh -match "^[0-3]$") { $ReturnHits = [int]$rh }
+    }
+}
+if ($triggerTcp) { $triggerTcp.Close(); $triggerTcp = $null }
 
 # 结论
 Say ""

@@ -245,7 +245,7 @@ ensure_nexttrace() {
   [ -x "$NT_BIN" ] && { echo "$NT_BIN"; return; }
   local arch=""
   case "$(uname -m)" in x86_64|amd64) arch=amd64;; aarch64|arm64) arch=arm64;; *) return;; esac
-  if curl -fsSL --retry 1 -m 20 -o "$NT_BIN" "https://github.com/nxtrace/NTrace-core/releases/latest/download/nexttrace_linux_$arch" 2>/dev/null && [ -s "$NT_BIN" ]; then
+  if curl -fsSL --retry 1 -m 10 -o "$NT_BIN" "https://github.com/nxtrace/NTrace-core/releases/latest/download/nexttrace_linux_$arch" 2>/dev/null && [ -s "$NT_BIN" ]; then
     chmod +x "$NT_BIN"; touch "$NT_MARKER"; echo "$NT_BIN"
   else rm -f "$NT_BIN"; fi
 }
@@ -258,7 +258,7 @@ test_return_auto() {
   fi
   if ! command -v traceroute >/dev/null 2>&1 && ! command -v tracepath >/dev/null 2>&1; then
     echo "回程未测。"
-    echo "x" > "$HITSFILE"
+    printf "x\n" > "$HITSFILE.tmp"; mv "$HITSFILE.tmp" "$HITSFILE"
     return
   fi
   echo "已获取家里出口IP，测回程3次..."
@@ -272,19 +272,19 @@ test_return_auto() {
       OUT=""
       if [ -n "$NT" ]; then
         case $i in
-          1) OUT="$(timeout 15 "$NT" --table --no-rdns -m 30 "$HOME_IP" 2>/dev/null)" ;;
-          2) OUT="$(timeout 15 "$NT" --table --no-rdns -m 30 --tcp --port 443 "$HOME_IP" 2>/dev/null)" ;;
-          3) OUT="$(timeout 15 "$NT" --table --no-rdns -m 30 --udp "$HOME_IP" 2>/dev/null)" ;;
+          1) OUT="$(timeout 10 "$NT" --table --no-rdns -m 30 "$HOME_IP" 2>/dev/null)" ;;
+          2) OUT="$(timeout 10 "$NT" --table --no-rdns -m 30 --tcp --port 443 "$HOME_IP" 2>/dev/null)" ;;
+          3) OUT="$(timeout 10 "$NT" --table --no-rdns -m 30 --udp "$HOME_IP" 2>/dev/null)" ;;
         esac
       fi
       if ! echo "$OUT" | grep -Eq '218\.105\.|210\.51\.|59\.43\.|223\.120\.|AS4809|AS9929|AS10099|AS58807|CN2|CMIN2'; then
         OUT2=""
         case $i in
-          1) OUT2="$(timeout 12 traceroute -I -n -w 1 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
-          2) OUT2="$(timeout 12 traceroute -n -w 1 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
-          3) OUT2="$(timeout 12 traceroute -T -p 443 -n -w 1 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
+          1) OUT2="$(timeout 8 traceroute -I -n -w 1 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
+          2) OUT2="$(timeout 8 traceroute -n -w 1 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
+          3) OUT2="$(timeout 8 traceroute -T -p 443 -n -w 1 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
         esac
-        [ -z "$OUT2" ] && OUT2="$(timeout 12 tracepath -n -m 30 "$HOME_IP" 2>/dev/null)"
+        if [ -z "$OUT2" ] && ! command -v traceroute >/dev/null 2>&1; then OUT2="$(timeout 8 tracepath -n -m 30 "$HOME_IP" 2>/dev/null)"; fi
         OUT="$OUT
 $OUT2"
       fi
@@ -308,8 +308,8 @@ $OUT2"
   echo "================================================"
   if [ "$HITS" -ge 2 ]; then HC="$C_IP"; elif [ "$HITS" -ge 1 ]; then HC="$C_Y"; else HC="$C_R"; fi
   # 可见跳点太少且零命中=测不到，传x不扣分
-  if [ "$HITS" -eq 0 ] && [ "$VISIBLE" -lt 15 ]; then echo "x" > "$HITSFILE"; echo "回程未测到（跳点隐藏，已自动传回本地端）"; echo "================================================"; return; fi
-  echo "$H9929 $HCN2 $HCMIN2" > "$HITSFILE"
+  if [ "$HITS" -eq 0 ] && [ "$VISIBLE" -lt 15 ]; then printf "x\n" > "$HITSFILE.tmp"; mv "$HITSFILE.tmp" "$HITSFILE"; echo "回程未测到（跳点隐藏，已自动传回本地端）"; echo "================================================"; return; fi
+  printf "%s %s %s\n" "$H9929" "$HCN2" "$HCMIN2" > "$HITSFILE.tmp"; mv "$HITSFILE.tmp" "$HITSFILE"
   echo "回程 $NAME 命中：${HC}$HITS/3${C_OFF}（已自动传回本地端）"
   echo "================================================"
 }
@@ -324,29 +324,30 @@ import os,socket,time
 port=int(os.environ["PORT"]); peerf=os.environ["PEERFILE"]; hitsf=os.environ["HITSFILE"]
 srv=socket.socket(); srv.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
 srv.bind(("0.0.0.0",port)); srv.listen(5); srv.settimeout(1800)
-conn=None; addr=None; deadline=time.time()+1800
+deadline=time.time()+1800
+# 循环接待：本地超时断开后可重连取结果，结果文件在就立刻回，不再一次连接定生死
 while time.time()<deadline:
     try:
-        c,a=srv.accept()
+        conn,addr=srv.accept()
     except Exception:
-        raise SystemExit
-    c.settimeout(5)
-    try: data=c.recv(64)
+        break
+    conn.settimeout(5)
+    try: data=conn.recv(64)
     except Exception: data=b""
-    if data.startswith(b"HITS"):
-        conn,addr=c,a; break
-    c.close()
-if conn is None: raise SystemExit
-open(peerf,"w").write(addr[0])
-conn.settimeout(120)
-hits="x"; end=time.time()+120
-while time.time()<end:
-    if os.path.exists(hitsf):
-        hits=open(hitsf).read().strip() or "x"; break
-    time.sleep(0.5)
-try: conn.sendall(("HITS %s\n"%hits).encode())
-except Exception: pass
-conn.close(); srv.close()
+    if not data.startswith(b"HITS"):
+        conn.close(); continue
+    open(peerf,"w").write(addr[0])
+    hits=None; end=min(deadline,time.time()+180)
+    while time.time()<end:
+        if os.path.exists(hitsf):
+            v=open(hitsf).read().strip()
+            if v: hits=v; break
+        time.sleep(0.5)
+    if hits is None: hits="x"
+    try: conn.sendall(("HITS %s\n"%hits).encode())
+    except Exception: pass
+    conn.close()
+srv.close()
 PYEOF
   HITS_PID=$!
   echo "$HITS_PID" > "$HITS_PIDFILE"
