@@ -179,13 +179,24 @@ function Test-ReturnAuto($homeIp) {
     # Windows上nexttrace的TCP/UDP模式需要WinDivert，先初始化一次（官方--init自动配置），否则那几轮静默失败
     if ($nt) { try { & $nt --init 2>$null | Out-Null } catch { } }
     $premiumAny = '218\.105\.|210\.51\.|59\.43\.|223\.120\.|AS4809|AS9929|AS10099|AS58807|CN2|CMIN2'
+    # 5轮并行测，串行太慢本地等不到
+    $jobs = @()
     for ($i = 1; $i -le 5; $i++) {
-        $out = ""
-        if ($nt) {
-            $proto = @(switch ($i) { 2 { @("--tcp","--port","443") } 5 { @("--tcp","--port","443") } 3 { @("--udp") } default { @() } })
-            try { $out = & $nt --table --no-rdns -m 30 @proto $homeIp 2>$null | Out-String } catch { }
-        }
-        if ($out -notmatch $premiumAny) { $out += "`n" + (tracert -d -h 30 -w 2000 $homeIp 2>$null | Out-String) }
+        $jobs += Start-Job -ScriptBlock {
+            param($i, $nt, $homeIp, $premiumAny)
+            $out = ""
+            if ($nt) {
+                $proto = @(switch ($i) { 2 { @("--tcp","--port","443") } 5 { @("--tcp","--port","443") } 3 { @("--udp") } default { @() } })
+                try { $out = & $nt --table --no-rdns -m 30 @proto $homeIp 2>$null | Out-String } catch { }
+            }
+            if ($out -notmatch $premiumAny) { $out += "`n" + (tracert -d -h 30 -w 2000 $homeIp 2>$null | Out-String) }
+            $out
+        } -ArgumentList $i, $nt, $homeIp, $premiumAny
+    }
+    $null = Wait-Job $jobs -Timeout 80
+    foreach ($job in $jobs) {
+        $out = (Receive-Job $job -ErrorAction SilentlyContinue | Out-String)
+        Remove-Job $job -Force -ErrorAction SilentlyContinue
         if ($out -match '218\.105\.|210\.51\.|AS9929|AS10099') { $h9929++ }
         if ($out -match '59\.43\.|AS4809|CN2') { $hCn2++ }
         if ($out -match '223\.120\.|AS58807|CMIN2') { $hCmin2++ }

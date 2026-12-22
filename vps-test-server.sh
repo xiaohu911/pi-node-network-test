@@ -263,33 +263,41 @@ test_return_auto() {
   local H9929=0 HCN2=0 HCMIN2=0 OUT i NT
   local VISIBLE=0
   NT="$(ensure_nexttrace)"
+  # 5轮并行测，串行最慢要几分钟、本地等不到
+  local RTDIR; RTDIR="$(mktemp -d)"
   for i in 1 2 3 4 5; do
-    OUT=""
-    # nexttrace三协议轮换，段表+ASN双判，任一命中即算
-    if [ -n "$NT" ]; then
-      case $i in
-        1|4) OUT="$(timeout 40 "$NT" --table --no-rdns -m 30 "$HOME_IP" 2>/dev/null)" ;;
-        2|5) OUT="$(timeout 40 "$NT" --table --no-rdns -m 30 --tcp --port 443 "$HOME_IP" 2>/dev/null)" ;;
-        3) OUT="$(timeout 40 "$NT" --table --no-rdns -m 30 --udp "$HOME_IP" 2>/dev/null)" ;;
-      esac
-    fi
-    # nexttrace没测到精品，再用traceroute同轮兜底，不漏
-    if ! echo "$OUT" | grep -Eq '218\.105\.|210\.51\.|59\.43\.|223\.120\.|AS4809|AS9929|AS10099|AS58807|CN2|CMIN2'; then
-      local OUT2=""
-      case $i in
-        1|4) OUT2="$(timeout 30 traceroute -I -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
-        2|5) OUT2="$(timeout 30 traceroute -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
-        3) OUT2="$(timeout 30 traceroute -T -p 443 -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
-      esac
-      [ -z "$OUT2" ] && OUT2="$(timeout 30 tracepath -n -m 30 "$HOME_IP" 2>/dev/null)"
-      OUT="$OUT
+    (
+      OUT=""
+      if [ -n "$NT" ]; then
+        case $i in
+          1|4) OUT="$(timeout 25 "$NT" --table --no-rdns -m 30 "$HOME_IP" 2>/dev/null)" ;;
+          2|5) OUT="$(timeout 25 "$NT" --table --no-rdns -m 30 --tcp --port 443 "$HOME_IP" 2>/dev/null)" ;;
+          3) OUT="$(timeout 25 "$NT" --table --no-rdns -m 30 --udp "$HOME_IP" 2>/dev/null)" ;;
+        esac
+      fi
+      if ! echo "$OUT" | grep -Eq '218\.105\.|210\.51\.|59\.43\.|223\.120\.|AS4809|AS9929|AS10099|AS58807|CN2|CMIN2'; then
+        OUT2=""
+        case $i in
+          1|4) OUT2="$(timeout 20 traceroute -I -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
+          2|5) OUT2="$(timeout 20 traceroute -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
+          3) OUT2="$(timeout 20 traceroute -T -p 443 -n -w 2 -q 1 -m 30 "$HOME_IP" 2>/dev/null)" ;;
+        esac
+        [ -z "$OUT2" ] && OUT2="$(timeout 20 tracepath -n -m 30 "$HOME_IP" 2>/dev/null)"
+        OUT="$OUT
 $OUT2"
-    fi
+      fi
+      printf '%s' "$OUT" > "$RTDIR/$i"
+    ) &
+  done
+  wait
+  for i in 1 2 3 4 5; do
+    OUT="$(cat "$RTDIR/$i" 2>/dev/null)"
     VISIBLE=$((VISIBLE + $(echo "$OUT" | grep -oE '([0-9]+\.){3}[0-9]+' | sort -u | wc -l)))
     echo "$OUT" | grep -Eq '218\.105\.|210\.51\.|AS9929|AS10099' && H9929=$((H9929+1))
     echo "$OUT" | grep -Eq '59\.43\.|AS4809|CN2' && HCN2=$((HCN2+1))
     echo "$OUT" | grep -Eq '223\.120\.|AS58807|CMIN2' && HCMIN2=$((HCMIN2+1))
   done
+  rm -rf "$RTDIR"
   # 哪家精品段命中最多就是哪家线路，自动识别运营商
   local HITS=$H9929 NAME="联通 9929"
   if [ "$HCN2" -gt "$HITS" ]; then HITS=$HCN2; NAME="电信 CN2"; fi

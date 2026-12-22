@@ -132,11 +132,10 @@ if ($ReturnHits -lt 0) {
         $buf = New-Object byte[] 64
         $reply = ""
         $waited = 0
-        while ($waited -lt 150 -and -not $reply) {
+        while ($waited -lt 90 -and -not $reply) {
             if ($stream.DataAvailable) {
                 $n = $stream.Read($buf, 0, $buf.Length)
-                if ($n -gt 0) { $reply = [System.Text.Encoding]::ASCII.GetString($buf, 0, $n) }
-                break
+                if ($n -gt 0) { $reply += [System.Text.Encoding]::ASCII.GetString($buf, 0, $n); if ($reply -match "`n") { break } }
             }
             Start-Sleep -Seconds 5; $waited += 5
             Write-Host ("测回程中... 已等 {0} 秒" -f $waited)
@@ -507,9 +506,9 @@ if (-not $evening) { $dedHi += 15 }  # 非晚高峰偏乐观，下限放宽
 $rateHi = [math]::Round(100 - $dedLo / 14.4, 2)
 $rateLo = [math]::Round(100 - $dedHi / 14.4, 2)
 if ($rateLo -lt 0) { $rateLo = 0 }
-# 时段感知：非晚高峰不给满格结论，适合降为勉强（待晚高峰复测）
+# 时段感知：非晚高峰保留适合结论，标注待晚高峰复测
 $verdictShow = $verdict
-if (-not $evening -and $verdict -eq "适合") { $verdictShow = "勉强（非晚高峰，待复测）" }
+if (-not $evening -and $verdict -eq "适合") { $verdictShow = "适合（非晚高峰，待复测）" }
 
 Say "================================================"
 if ($incomplete) {
