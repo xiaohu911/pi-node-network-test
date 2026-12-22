@@ -12,6 +12,7 @@ $ErrorActionPreference = "Continue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $script:TmpDir = Join-Path $env:TEMP "vps-line-test"
 $script:ToolCached = $false
+$script:ToolChoiceAsked = $false
 $script:RouteAdded = $false
 $script:RouteVpsIp = ""
 $script:RouteGateway = ""
@@ -327,16 +328,38 @@ function Run-Iperf($argsList) {
 
 # 3. UDP/TCP 双向
 Step 3 "UDP/TCP双向测速（约40秒）..."
-$udpUp = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-t", "10")
- Start-Sleep -Seconds 2; $udpDown = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-t", "10", "-R")
 function UdpLoss($r) {
-    if (-not $r -or -not $r.end -or -not $r.end.sum) { return $null }
-    if ($null -eq $r.end.sum.lost_percent) { return $null }
-    if (-not $r.end.sum.packets -or $r.end.sum.packets -le 0) { return $null }
-    if (-not $r.end.sum.bytes -or $r.end.sum.bytes -le 0) { return $null }
-    return [math]::Round($r.end.sum.lost_percent, 2)
+    if (-not $r -or -not $r.end) { return $null }
+    # 不同 iperf3 版本/方向字段位置不一：下行(-R)常在 sum_received 或 streams.udp，
+    # 只看 end.sum 会把真测到的下行误报未测到。逐个候选找，包数为0的假结果跳过。
+    $cands = @($r.end.sum, $r.end.sum_received)
+    if ($r.end.streams) { foreach ($st in @($r.end.streams)) { $cands += $st.udp; $cands += $st.receiver } }
+    foreach ($c in $cands) {
+        if (-not $c) { continue }
+        $pkts = $c.packets
+        if (-not $pkts -or $pkts -le 0) { continue }
+        if ($null -ne $c.lost_percent) { return [math]::Round($c.lost_percent, 2) }
+        if ($null -ne $c.lost_packets) { return [math]::Round(100 * $c.lost_packets / $pkts, 2) }
+    }
+    return $null
 }
-$udpUpLoss = UdpLoss $udpUp; $udpDownLoss = UdpLoss $udpDown
+function Run-Udp($reverse) {
+    # 下行UDP偶发整轮无结果（NAT/防火墙/服务端没释放），自动重试最多3轮；
+    # 包长1200避免大包分片被各地网络丢弃误判。
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        $argsList = @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-l", "1200", "-t", "10")
+        if ($reverse) { $argsList += "-R" }
+        $loss = UdpLoss (Run-Iperf $argsList)
+        if ($null -ne $loss) { return $loss }
+        if ($attempt -lt 3) {
+            Say "  UDP$(if ($reverse) { '下行' } else { '上行' })未测到，自动重试..."
+            Start-Sleep -Seconds 3
+        }
+    }
+    return $null
+}
+$udpUpLoss = Run-Udp $false
+Start-Sleep -Seconds 2; $udpDownLoss = Run-Udp $true
 
 # 4. TCP 双向（与UDP合并显示）
 # Windows 版 iperf3 不报发送端重传数，改读系统 TCP 计数器前后差值，实测真重传
@@ -479,7 +502,8 @@ foreach ($r in $reasons) {
 Say "================================================"
 } finally {
     $removeTool = $false
-    if ($script:ToolCached) {
+    if ($script:ToolCached -and -not $script:ToolChoiceAsked) {
+        $script:ToolChoiceAsked = $true
         $choice = Read-Host "工具去留？1) 保留工具并停止（下次免下载，回车默认） 2) 删除工具并停止"
         if ($choice -eq "2") { $removeTool = $true }
     }
