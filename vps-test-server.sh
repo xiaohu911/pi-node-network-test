@@ -267,6 +267,7 @@ test_return_auto() {
   NT="$(ensure_nexttrace)"
   # 3轮并行测，串行太慢本地等不到
   local RTDIR; RTDIR="$(mktemp -d)"
+  local RTPIDS=""
   for i in 1 2 3; do
     (
       OUT=""
@@ -290,8 +291,10 @@ $OUT2"
       fi
       printf '%s' "$OUT" > "$RTDIR/$i"
     ) &
+    RTPIDS="$RTPIDS $!"
   done
-  wait
+  # 只等这3轮：裸wait会把iperf3和回程监听两个常驻后台也一起等，结果永远写不出来
+  for i in $RTPIDS; do wait "$i" 2>/dev/null; done
   for i in 1 2 3; do
     OUT="$(cat "$RTDIR/$i" 2>/dev/null)"
     VISIBLE=$((VISIBLE + $(echo "$OUT" | grep -oE '([0-9]+\.){3}[0-9]+' | sort -u | wc -l)))
@@ -320,25 +323,20 @@ start_hits_listener() {
   command -v python3 >/dev/null 2>&1 || return 1
   rm -f "$PEERFILE" "$HITSFILE" "$HITS_PIDFILE"
   PORT="$HITS_PORT" PEERFILE="$PEERFILE" HITSFILE="$HITSFILE" nohup python3 - >"$LOG.hits" 2>&1 <<'PYEOF' &
-import os,socket,time
+import os,socket,time,threading
 port=int(os.environ["PORT"]); peerf=os.environ["PEERFILE"]; hitsf=os.environ["HITSFILE"]
 srv=socket.socket(); srv.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
 srv.bind(("0.0.0.0",port)); srv.listen(5); srv.settimeout(1800)
 deadline=time.time()+1800
-# 循环接待：本地超时断开后可重连取结果，结果文件在就立刻回，不再一次连接定生死
-while time.time()<deadline:
-    try:
-        conn,addr=srv.accept()
-    except Exception:
-        break
+def handle(conn,addr):
     conn.settimeout(5)
     try: data=conn.recv(64)
     except Exception: data=b""
     if not data.startswith(b"HITS"):
-        conn.close(); continue
+        conn.close(); return
     open(peerf,"w").write(addr[0])
-    hits=None; end=min(deadline,time.time()+180)
-    while time.time()<end:
+    hits=None
+    while time.time()<deadline:
         if os.path.exists(hitsf):
             v=open(hitsf).read().strip()
             if v: hits=v; break
@@ -347,6 +345,10 @@ while time.time()<deadline:
     try: conn.sendall(("HITS %s\n"%hits).encode())
     except Exception: pass
     conn.close()
+while time.time()<deadline:
+    try: conn,addr=srv.accept()
+    except Exception: break
+    threading.Thread(target=handle,args=(conn,addr),daemon=True).start()
 srv.close()
 PYEOF
   HITS_PID=$!

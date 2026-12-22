@@ -446,17 +446,19 @@ if ($script:HitsPending -and -not $script:ReturnHitsByIsp -and $ReturnHits -lt 0
     $reply = Read-HitsReply $triggerTcp 30
     if (-not (Apply-HitsReply $reply)) {
         if ($triggerTcp) { $triggerTcp.Close(); $triggerTcp = $null }
-        try {
-            $retryTcp = New-Object System.Net.Sockets.TcpClient
-            $iar = $retryTcp.BeginConnect($VpsIp, $HitsPort, $null, $null)
-            if ($iar.AsyncWaitHandle.WaitOne(3000) -and $retryTcp.Connected) {
-                $rs = $retryTcp.GetStream(); $hello = [System.Text.Encoding]::ASCII.GetBytes("HITS`n")
-                $rs.Write($hello, 0, $hello.Length)
-                $reply = Read-HitsReply $retryTcp 60
-                $null = Apply-HitsReply $reply
-            }
-            $retryTcp.Close()
-        } catch { }
+        for ($retryN = 1; $retryN -le 4 -and -not $script:ReturnHitsByIsp -and $ReturnHits -lt 0; $retryN++) {
+            try {
+                $retryTcp = New-Object System.Net.Sockets.TcpClient
+                $iar = $retryTcp.BeginConnect($VpsIp, $HitsPort, $null, $null)
+                if ($iar.AsyncWaitHandle.WaitOne(3000) -and $retryTcp.Connected) {
+                    $rs = $retryTcp.GetStream(); $hello = [System.Text.Encoding]::ASCII.GetBytes("HITS`n")
+                    $rs.Write($hello, 0, $hello.Length)
+                    $reply = Read-HitsReply $retryTcp 20
+                    $null = Apply-HitsReply $reply
+                }
+                $retryTcp.Close()
+            } catch { }
+        }
     }
     if ($script:ReturnHitsByIsp) {
         if ($script:ReturnHitsByIsp.ContainsKey($Isp)) { $ReturnHits = $script:ReturnHitsByIsp[$Isp] }
