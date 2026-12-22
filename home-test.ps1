@@ -100,38 +100,42 @@ try {
     }
 } catch { }
 
-# 零输入：连上 VPS 测试通道，VPS 测完回程把命中数原路传回，不手填。
-# 通道拿不到（旧版 VPS 端/超时）才回退手填，绝不干等卡死。
+# 零输入：VPS端 iperf3 已在 $Port 监听，回程命中走下一个端口并行传回。
+$HitsPort = $Port + 1
 $triggerTcp = $null
-try {
-    # VPS端先接连接测回程、测速服务后起，本地不能一次连不上就退出：重试约90秒等它就绪
+if ($ReturnHits -lt 0) {
     $connected = $false
-    for ($tryN = 1; $tryN -le 18; $tryN++) {
+    for ($tryN = 1; $tryN -le 15; $tryN++) {
         try {
             $triggerTcp = New-Object System.Net.Sockets.TcpClient
-            $iar = $triggerTcp.BeginConnect($VpsIp, $Port, $null, $null)
-            if ($iar.AsyncWaitHandle.WaitOne(3000) -and $triggerTcp.Connected) { $connected = $true; break }
+            $iar = $triggerTcp.BeginConnect($VpsIp, $HitsPort, $null, $null)
+            if ($iar.AsyncWaitHandle.WaitOne(2000) -and $triggerTcp.Connected) { $connected = $true; break }
         } catch { }
         if ($triggerTcp) { $triggerTcp.Close(); $triggerTcp = $null }
-        if ($tryN -eq 1) { Say "等 VPS 端就绪..." }
+        Write-Host ("等 VPS 端就绪... 还剩 {0} 秒" -f ((15 - $tryN) * 2))
         Start-Sleep -Seconds 2
     }
-    if (-not $connected) { throw "timeout" }
-} catch {
-    Say "连不上 VPS 测试端口 $Port：先在 VPS 上运行 VPS 端脚本，安全组放行 TCP+UDP $Port（来源 0.0.0.0/0），再回来测。"
-    if ($triggerTcp) { $triggerTcp.Close() }
-    Cleanup; exit 1
-}
-if ($ReturnHits -lt 0) {
+    if (-not $connected) {
+        Say "连不上 VPS 测试端口：先在 VPS 上运行 VPS 端脚本，安全组放行 TCP+UDP $Port 与 TCP $HitsPort（来源 0.0.0.0/0），再回来测。"
+        Cleanup; exit 1
+    }
     Say "测试中，请稍后，预计1-2分钟..."
     try {
         $stream = $triggerTcp.GetStream()
-        $stream.ReadTimeout = 150000
         $hello = [System.Text.Encoding]::ASCII.GetBytes("HITS`n")
         $stream.Write($hello, 0, $hello.Length)
         $buf = New-Object byte[] 64
-        $n = $stream.Read($buf, 0, $buf.Length)
-        $reply = [System.Text.Encoding]::ASCII.GetString($buf, 0, $n)
+        $reply = ""
+        $waited = 0
+        while ($waited -lt 150 -and -not $reply) {
+            if ($stream.DataAvailable) {
+                $n = $stream.Read($buf, 0, $buf.Length)
+                if ($n -gt 0) { $reply = [System.Text.Encoding]::ASCII.GetString($buf, 0, $n) }
+                break
+            }
+            Start-Sleep -Seconds 5; $waited += 5
+            Write-Host ("测回程中... 已等 {0} 秒" -f $waited)
+        }
         if ($reply -match "HITS\s+([0-5])\s+([0-5])\s+([0-5])") { $script:ReturnHitsByIsp = @{ "联通"=[int]$Matches[1]; "电信"=[int]$Matches[2]; "移动"=[int]$Matches[3] }; $ReturnHits = [int]$Matches[1] }
         elseif ($reply -match "HITS\s+([0-5])") { $ReturnHits = [int]$Matches[1] }
     } catch { }

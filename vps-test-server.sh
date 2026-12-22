@@ -5,6 +5,7 @@
 #       本地测完自动弹工具去留选项（默认保留免重装），也可按 Ctrl+C，或等 30 分钟自动停；防火墙规则一并恢复。
 set -u
 PORT="${PORT:-15201}"
+HITS_PORT=$((PORT+1))
 PIDFILE="/tmp/vps-line-test-iperf3.pid"
 MARKER="/tmp/vps-line-test-installed-by-script"
 TR_MARKER="/tmp/vps-line-test-traceroute-by-script"
@@ -33,18 +34,18 @@ open_firewall() {
   [ -f "$FW_MARKER" ] && close_firewall
   local method=""
   if command -v ufw >/dev/null 2>&1 && sudo_cmd ufw status 2>/dev/null | grep -qi "Status: active"; then
-    if sudo_cmd ufw allow "$PORT/tcp" comment vps-line-test >/dev/null 2>&1 && \
+    if sudo_cmd ufw allow "$PORT/tcp" comment vps-line-test >/dev/null 2>&1 && sudo_cmd ufw allow "$HITS_PORT/tcp" comment vps-line-test >/dev/null 2>&1 && \
        sudo_cmd ufw allow "$PORT/udp" comment vps-line-test >/dev/null 2>&1; then
       method="ufw"
     fi
   elif command -v firewall-cmd >/dev/null 2>&1 && sudo_cmd firewall-cmd --state >/dev/null 2>&1; then
     # firewalld 的 --timeout 到期自动删规则，双保险
-    if sudo_cmd firewall-cmd --add-port="$PORT/tcp" --timeout=1800 >/dev/null 2>&1 && \
+    if sudo_cmd firewall-cmd --add-port="$PORT/tcp" --timeout=1800 >/dev/null 2>&1 && sudo_cmd firewall-cmd --add-port="$HITS_PORT/tcp" --timeout=1800 >/dev/null 2>&1 && \
        sudo_cmd firewall-cmd --add-port="$PORT/udp" --timeout=1800 >/dev/null 2>&1; then
       method="firewalld"
     fi
   elif command -v iptables >/dev/null 2>&1; then
-    if sudo_cmd iptables -I INPUT -p tcp --dport "$PORT" -m comment --comment vps-line-test -j ACCEPT 2>/dev/null && \
+    if sudo_cmd iptables -I INPUT -p tcp --dport "$PORT" -m comment --comment vps-line-test -j ACCEPT 2>/dev/null && sudo_cmd iptables -I INPUT -p tcp --dport "$HITS_PORT" -m comment --comment vps-line-test -j ACCEPT 2>/dev/null && \
        sudo_cmd iptables -I INPUT -p udp --dport "$PORT" -m comment --comment vps-line-test -j ACCEPT 2>/dev/null; then
       method="iptables"
     fi
@@ -53,9 +54,9 @@ open_firewall() {
     echo "$method $$" > "$FW_MARKER"
     echo "防火墙已临时放行 $PORT（$method）"
   else
-    echo "防火墙未自动放行，测不通请手动放行 TCP+UDP $PORT"
+    echo "防火墙未自动放行，测不通请手动放行 TCP+UDP $PORT 与 TCP $HITS_PORT"
   fi
-  echo "云安全组若有，控制台放行 TCP+UDP $PORT（来源 0.0.0.0/0）"
+  echo "云安全组若有，控制台放行 TCP+UDP $PORT 与 TCP $HITS_PORT（来源 0.0.0.0/0）"
 }
 
 close_firewall() {
@@ -65,14 +66,17 @@ close_firewall() {
   case "$method" in
     ufw)
       sudo_cmd ufw delete allow "$PORT/tcp" >/dev/null 2>&1
+      sudo_cmd ufw delete allow "$HITS_PORT/tcp" >/dev/null 2>&1
       sudo_cmd ufw delete allow "$PORT/udp" >/dev/null 2>&1
       ;;
     firewalld)
       sudo_cmd firewall-cmd --remove-port="$PORT/tcp" >/dev/null 2>&1
+      sudo_cmd firewall-cmd --remove-port="$HITS_PORT/tcp" >/dev/null 2>&1
       sudo_cmd firewall-cmd --remove-port="$PORT/udp" >/dev/null 2>&1
       ;;
     iptables)
       while sudo_cmd iptables -D INPUT -p tcp --dport "$PORT" -m comment --comment vps-line-test -j ACCEPT 2>/dev/null; do :; done
+      while sudo_cmd iptables -D INPUT -p tcp --dport "$HITS_PORT" -m comment --comment vps-line-test -j ACCEPT 2>/dev/null; do :; done
       while sudo_cmd iptables -D INPUT -p udp --dport "$PORT" -m comment --comment vps-line-test -j ACCEPT 2>/dev/null; do :; done
       ;;
   esac
@@ -185,13 +189,17 @@ start_server() {
     nohup iperf3 -s -p "$PORT" >"$LOG" 2>&1 &
   fi
   echo $! > "$PIDFILE"
-  sleep 1
-  if kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-    echo "测试服务已启动：$PORT（30分钟自动停）"
-  else
-    echo "启动失败，看日志：cat $LOG"
-    return 1
-  fi
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    kill -0 "$(cat "$PIDFILE")" 2>/dev/null || break
+    if command -v ss >/dev/null 2>&1; then
+      ss -lnt 2>/dev/null | grep -q ":$PORT " && { echo "测试服务已启动：$PORT（30分钟自动停）"; return 0; }
+    else
+      sleep 1; echo "测试服务已启动：$PORT（30分钟自动停）"; return 0
+    fi
+    sleep 0.5
+  done
+  echo "启动失败，看日志：cat $LOG"
+  return 1
 }
 
 # 回程路由：本地端连进来后自动拿来源 IP，自动数三家精品段命中，不用填 IP/选运营商
@@ -270,12 +278,12 @@ $OUT2"
   echo "================================================"
 }
 
-# 回程命中自动传回：先用测试端口接本地连接，拿来源 IP 测回程，命中数原路发回，再起 iperf3。
+# 回程命中自动传回：iperf3 先在测试端口监听，命中通道走下一个端口并行，不阻塞测速。
 # 没 python3 就跳过，本地端超时后回退手填，不卡死。
 start_hits_listener() {
   command -v python3 >/dev/null 2>&1 || return 1
   rm -f "$PEERFILE" "$HITSFILE" "$HITS_PIDFILE"
-  PORT="$PORT" PEERFILE="$PEERFILE" HITSFILE="$HITSFILE" nohup python3 - >"$LOG.hits" 2>&1 <<'PYEOF' &
+  PORT="$HITS_PORT" PEERFILE="$PEERFILE" HITSFILE="$HITSFILE" nohup python3 - >"$LOG.hits" 2>&1 <<'PYEOF' &
 import os,socket,time
 port=int(os.environ["PORT"]); peerf=os.environ["PEERFILE"]; hitsf=os.environ["HITSFILE"]
 srv=socket.socket(); srv.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
@@ -310,7 +318,7 @@ PYEOF
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     kill -0 "$HITS_PID" 2>/dev/null || return 1
     if command -v ss >/dev/null 2>&1; then
-      ss -lnt 2>/dev/null | grep -q ":$PORT " && return 0
+      ss -lnt 2>/dev/null | grep -q ":$HITS_PORT " && return 0
     else
       sleep 1; kill -0 "$HITS_PID" 2>/dev/null && return 0
     fi
@@ -337,8 +345,9 @@ fi
 [ -f "$HITS_PIDFILE" ] && kill "$(cat "$HITS_PIDFILE" 2>/dev/null)" 2>/dev/null
 pkill -f "iperf3 -s -p $PORT" 2>/dev/null
 sleep 1
+start_server || { close_firewall; exit 1; }
 HITS_MODE=0
-if start_hits_listener; then HITS_MODE=1; elif ! start_server; then close_firewall; exit 1; fi
+start_hits_listener && HITS_MODE=1
 echo "等本地端连接，自动测回程...（测完自动弹选项，30分钟自动停）"
 echo "本地电脑 PowerShell 粘贴运行（零输入，只看结果）："
 printf "%scurl.exe -s -o home-test.ps1 https://raw.githubusercontent.com/xiaohu911/pi-node-network-test/main/home-test.ps1; powershell -ExecutionPolicy Bypass -File .\\home-test.ps1 -VpsIp %s%s\n" "$C_IP" "$VPS_IP" "$C_OFF"
@@ -356,7 +365,7 @@ LAST_LOG_SIZE=0
 DEADLINE=$(( $(date +%s) + 1800 ))
 while [ "$(date +%s)" -lt "$DEADLINE" ]; do
   # iperf3 阶段进程没了 = 30分钟到/被停，退出清理；回程阶段还没起 iperf3 不算
-  if [ "$RETURN_DONE" -eq 1 ] && { [ ! -f "$PIDFILE" ] || ! kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; }; then break; fi
+  if { [ ! -f "$PIDFILE" ] || ! kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; }; then break; fi
   NOW=$(date +%s)
   LOG_SIZE=$(stat -c%s "$LOG" 2>/dev/null || echo 0)
   ESTAB=0
@@ -366,11 +375,7 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
   if [ "$ESTAB" -gt 0 ] || [ "$LOG_SIZE" != "$LAST_LOG_SIZE" ]; then
     LAST_ACTIVE=$NOW
     LAST_LOG_SIZE=$LOG_SIZE
-    [ "$RETURN_DONE" -eq 1 ] && [ "$ESTAB" -gt 0 ] && SEEN_SPEED=1
-  fi
-  if [ "$RETURN_DONE" -eq 0 ] && [ "$HITS_MODE" -eq 1 ] && ! kill -0 "$HITS_PID" 2>/dev/null; then
-    # 监听死了本地永远连不上：重启监听，还不行就先起测速服务保底
-    if start_hits_listener; then :; else HITS_MODE=0; start_server || { cleanup_all ask; exit 1; }; fi
+    [ "$ESTAB" -gt 0 ] && SEEN_SPEED=1
   fi
   if [ "$RETURN_DONE" -eq 0 ]; then
     PEER=""
@@ -381,13 +386,6 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
       SEEN_PEER=1
       echo "运行中，测完自动弹选项（30分钟自动停）。"
       test_return_auto "$PEER"
-      # 命中数已写文件，监听器发回本地后退出，端口空出来再起 iperf3
-      if [ "$HITS_MODE" -eq 1 ]; then
-        for _ in $(seq 1 20); do kill -0 "$HITS_PID" 2>/dev/null || break; sleep 0.5; done
-        kill "$HITS_PID" 2>/dev/null; HITS_PID=""
-HITS_PIDFILE="/tmp/vps-line-test-hits.pid"
-        start_server || { cleanup_all ask; exit 1; }
-      fi
       LAST_ACTIVE=$(date +%s)
       RETURN_AT=$LAST_ACTIVE
       LAST_LOG_SIZE=$(stat -c%s "$LOG" 2>/dev/null || echo 0)

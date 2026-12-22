@@ -18,7 +18,9 @@ $script:Cleaned = $false
 $script:PeerFile = Join-Path $env:TEMP "vps-line-test-peer.txt"
 $script:HitsFile = Join-Path $env:TEMP "vps-line-test-hits.txt"
 $script:HitsJob = $null
+$HitsPort = $Port + 1
 $RuleTcp = "vps-line-test-$Port-tcp"
+$RuleHits = "vps-line-test-$HitsPort-tcp"
 $RuleUdp = "vps-line-test-$Port-udp"
 
 function Say($t) { Write-Host $t }
@@ -34,6 +36,8 @@ function Open-Firewall {
     # 先删同名旧规则，避免上次残留叠加
     netsh advfirewall firewall delete rule name="$RuleTcp" | Out-Null
     netsh advfirewall firewall delete rule name="$RuleUdp" | Out-Null
+    netsh advfirewall firewall delete rule name="$RuleHits" | Out-Null
+    netsh advfirewall firewall add rule name="$RuleHits" dir=in action=allow protocol=TCP localport=$HitsPort | Out-Null
     netsh advfirewall firewall add rule name="$RuleTcp" dir=in action=allow protocol=TCP localport=$Port | Out-Null
     netsh advfirewall firewall add rule name="$RuleUdp" dir=in action=allow protocol=UDP localport=$Port | Out-Null
     $chk = netsh advfirewall firewall show rule name="$RuleTcp"
@@ -42,12 +46,13 @@ function Open-Firewall {
     } else {
         Say "防火墙未自动放行，请管理员重跑或手动放行 TCP+UDP $Port"
     }
-    Say "云安全组若有，控制台放行 TCP+UDP $Port（来源 0.0.0.0/0）"
+    Say "云安全组若有，控制台放行 TCP+UDP $Port 与 TCP $HitsPort（来源 0.0.0.0/0）"
 }
 
 function Close-Firewall {
     netsh advfirewall firewall delete rule name="$RuleTcp" | Out-Null
     netsh advfirewall firewall delete rule name="$RuleUdp" | Out-Null
+    netsh advfirewall firewall delete rule name="$RuleHits" | Out-Null
     
 }
 
@@ -125,11 +130,14 @@ function Start-Server {
     }
     Remove-Item $script:ServerLog -ErrorAction SilentlyContinue
     $proc = Start-Process -FilePath $script:Iperf3 -ArgumentList "-s", "-p", "$Port" -WindowStyle Hidden -PassThru -RedirectStandardOutput $script:ServerLog -RedirectStandardError "$script:ServerLog.err"
-    Start-Sleep -Seconds 1
-    if ($proc -and -not $proc.HasExited) {
-        $script:ServerPid = $proc.Id
-        Say "测试服务已启动：$Port（30分钟自动停）"
-        return $true
+    for ($i = 0; $i -lt 10; $i++) {
+        if ($proc.HasExited) { break }
+        if (@(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue).Count -gt 0) {
+            $script:ServerPid = $proc.Id
+            Say "测试服务已启动：$Port（30分钟自动停）"
+            return $true
+        }
+        Start-Sleep -Milliseconds 500
     }
     Say "启动失败。"
     return $false
@@ -224,11 +232,11 @@ function Start-HitsListener {
             try { $bytes = [System.Text.Encoding]::ASCII.GetBytes("HITS $hits`n"); $stream.Write($bytes, 0, $bytes.Length) } catch { }
             $client.Close(); $listener.Stop()
         } catch { }
-    } -ArgumentList $Port, $script:PeerFile, $script:HitsFile
+    } -ArgumentList $HitsPort, $script:PeerFile, $script:HitsFile
     # 确认真在监听再报就绪，任务活着不等于端口开着
     for ($i = 0; $i -lt 10; $i++) {
         if (-not $script:HitsJob -or $script:HitsJob.State -ne "Running") { return $false }
-        if (@(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue).Count -gt 0) { return $true }
+        if (@(Get-NetTCPConnection -LocalPort $HitsPort -State Listen -ErrorAction SilentlyContinue).Count -gt 0) { return $true }
         Start-Sleep -Milliseconds 500
     }
     return $false
@@ -241,8 +249,8 @@ if (-not (Test-Admin)) {
 
 if (-not (Ensure-Iperf3)) { exit 1 }
 Open-Firewall
+if (-not (Start-Server)) { Close-Firewall; exit 1 }
 $script:HitsMode = Start-HitsListener
-if (-not $script:HitsMode -and -not (Start-Server)) { Close-Firewall; exit 1 }
 
 $vpsIp = $null
 try { $vpsIp = (Invoke-RestMethod -Uri "https://api4.ipify.org" -TimeoutSec 5).Trim() } catch { }
@@ -267,22 +275,15 @@ try {
     $lastLogSize = 0
     $autoDone = $false
     while ((Get-Date) -lt $deadline) {
-        if ($returnDone) {
-            $proc = Get-Process -Id $script:ServerPid -ErrorAction SilentlyContinue
-            if (-not $proc) { break }
-        }
+        $proc = Get-Process -Id $script:ServerPid -ErrorAction SilentlyContinue
+        if (-not $proc) { break }
         $logSize = 0
         if (Test-Path $script:ServerLog) { $logSize = (Get-Item $script:ServerLog).Length }
         $estab = @(Get-NetTCPConnection -LocalPort $Port -State Established -ErrorAction SilentlyContinue).Count
         if ($estab -gt 0 -or $logSize -ne $lastLogSize) {
             $lastActive = Get-Date
             $lastLogSize = $logSize
-            if ($returnDone -and $estab -gt 0) { $seenSpeed = $true }
-        }
-        if (-not $returnDone -and $script:HitsMode -and (-not $script:HitsJob -or $script:HitsJob.State -ne "Running")) {
-            # 监听死了本地永远连不上：重启监听，还不行就先起测速服务保底
-            $script:HitsMode = Start-HitsListener
-            if (-not $script:HitsMode -and -not (Start-Server)) { break }
+            if ($estab -gt 0) { $seenSpeed = $true }
         }
         if (-not $returnDone) {
             $peer = Get-PeerIp
@@ -291,12 +292,6 @@ try {
                 $seenPeer = $true
                 Say "运行中，测完自动弹选项（30分钟自动停）。"
                 Test-ReturnAuto $peer
-                if ($script:HitsMode) {
-                    Wait-Job $script:HitsJob -Timeout 10 | Out-Null
-                    Stop-Job $script:HitsJob -ErrorAction SilentlyContinue
-                    Remove-Job $script:HitsJob -Force -ErrorAction SilentlyContinue; $script:HitsJob = $null
-                    if (-not (Start-Server)) { break }
-                }
                 $lastActive = Get-Date
                 $returnAt = $lastActive
                 if (Test-Path $script:ServerLog) { $lastLogSize = (Get-Item $script:ServerLog).Length }
