@@ -327,7 +327,7 @@ function Run-Iperf($argsList) {
     # iperf3 服务端一次只接一项测试，上一项没释放干净时下一项会撞忙碌；
     # 自动等几秒重试，最多 3 次，不用用户手动重跑整套。
     for ($try = 1; $try -le 3; $try++) {
-        $out = & $Iperf3 @argsList -J 2>$null | Out-String
+        $out = & $Iperf3 @argsList --connect-timeout 5000 -J 2>&1 | Out-String
         $r = $null
         try { $r = $out | ConvertFrom-Json } catch { }
         if ($r -and $r.end -and -not $r.error) { return $r }

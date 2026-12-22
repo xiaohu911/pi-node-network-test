@@ -186,11 +186,8 @@ start_server() {
     fi
   fi
   # 测试端口对公网开放、无口令，30 分钟自动停，防止忘了关被人蹭带宽
-  if command -v timeout >/dev/null 2>&1; then
-    nohup timeout 1800 iperf3 -s -p "$PORT" >"$LOG" 2>&1 &
-  else
-    nohup iperf3 -s -p "$PORT" >"$LOG" 2>&1 &
-  fi
+  # 每项测完重启 iperf3，防上一项半开连接占住服务端致后续连接失败
+  nohup bash -c "while true; do timeout 1800 iperf3 -s -1 -p $PORT >>$LOG 2>&1; sleep 1; done" >/dev/null 2>&1 &
   echo $! > "$PIDFILE"
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     kill -0 "$(cat "$PIDFILE")" 2>/dev/null || break
