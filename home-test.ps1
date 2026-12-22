@@ -104,9 +104,19 @@ try {
 # 通道拿不到（旧版 VPS 端/超时）才回退手填，绝不干等卡死。
 $triggerTcp = $null
 try {
-    $triggerTcp = New-Object System.Net.Sockets.TcpClient
-    $iar = $triggerTcp.BeginConnect($VpsIp, $Port, $null, $null)
-    if (-not $iar.AsyncWaitHandle.WaitOne(5000) -or -not $triggerTcp.Connected) { throw "timeout" }
+    # VPS端先接连接测回程、测速服务后起，本地不能一次连不上就退出：重试约90秒等它就绪
+    $connected = $false
+    for ($tryN = 1; $tryN -le 18; $tryN++) {
+        try {
+            $triggerTcp = New-Object System.Net.Sockets.TcpClient
+            $iar = $triggerTcp.BeginConnect($VpsIp, $Port, $null, $null)
+            if ($iar.AsyncWaitHandle.WaitOne(3000) -and $triggerTcp.Connected) { $connected = $true; break }
+        } catch { }
+        if ($triggerTcp) { $triggerTcp.Close(); $triggerTcp = $null }
+        if ($tryN -eq 1) { Say "等 VPS 端就绪..." }
+        Start-Sleep -Seconds 2
+    }
+    if (-not $connected) { throw "timeout" }
 } catch {
     Say "连不上 VPS 测试端口 $Port：先在 VPS 上运行 VPS 端脚本，安全组放行 TCP+UDP $Port（来源 0.0.0.0/0），再回来测。"
     if ($triggerTcp) { $triggerTcp.Close() }

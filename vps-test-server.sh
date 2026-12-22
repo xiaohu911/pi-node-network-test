@@ -15,6 +15,7 @@ FW_MARKER="/tmp/vps-line-test-fw-by-script"
 PEERFILE="/tmp/vps-line-test-peer"
 HITSFILE="/tmp/vps-line-test-hits"
 HITS_PID=""
+HITS_PIDFILE="/tmp/vps-line-test-hits.pid"
 CLEANED=0
 # 颜色：只在真终端且未设 NO_COLOR 时用，重定向/不支持时纯文本不乱码
 C_TITLE=""; C_IP=""; C_Y=""; C_R=""; C_OFF=""
@@ -97,7 +98,7 @@ cleanup_all() {
   [ "$CLEANED" -eq 1 ] && return 0
   CLEANED=1
   [ -n "$HITS_PID" ] && kill "$HITS_PID" 2>/dev/null
-  rm -f "$PEERFILE" "$HITSFILE"
+  rm -f "$PEERFILE" "$HITSFILE" "$HITS_PIDFILE"
   stop_service
   local choice="1"
   if [ "${1:-}" = "ask" ] && [ -r /dev/tty ]; then
@@ -273,7 +274,7 @@ $OUT2"
 # 没 python3 就跳过，本地端超时后回退手填，不卡死。
 start_hits_listener() {
   command -v python3 >/dev/null 2>&1 || return 1
-  rm -f "$PEERFILE" "$HITSFILE"
+  rm -f "$PEERFILE" "$HITSFILE" "$HITS_PIDFILE"
   PORT="$PORT" PEERFILE="$PEERFILE" HITSFILE="$HITSFILE" nohup python3 - >"$LOG.hits" 2>&1 <<'PYEOF' &
 import os,socket,time
 port=int(os.environ["PORT"]); peerf=os.environ["PEERFILE"]; hitsf=os.environ["HITSFILE"]
@@ -304,8 +305,19 @@ except Exception: pass
 conn.close(); srv.close()
 PYEOF
   HITS_PID=$!
-  sleep 1
-  kill -0 "$HITS_PID" 2>/dev/null
+  echo "$HITS_PID" > "$HITS_PIDFILE"
+  # 确认真在监听再报就绪，进程活着不等于端口开着
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    kill -0 "$HITS_PID" 2>/dev/null || return 1
+    if command -v ss >/dev/null 2>&1; then
+      ss -lnt 2>/dev/null | grep -q ":$PORT " && return 0
+    else
+      sleep 1; kill -0 "$HITS_PID" 2>/dev/null && return 0
+    fi
+    sleep 0.5
+  done
+  kill "$HITS_PID" 2>/dev/null; HITS_PID=""
+  return 1
 }
 
 printf "%sPi节点VPS线路测试 · VPS端%s\n" "$C_TITLE" "$C_OFF"
@@ -321,6 +333,10 @@ if [ -z "$VPS_IP" ]; then
   VPS_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
   case "$VPS_IP" in 10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|"") echo "没识别到公网IP，下面命令里的IP请换成商家面板的公网IP。";; esac
 fi
+# 上次没停干净的旧测速/旧监听先清，免得占着端口新脚本假就绪
+[ -f "$HITS_PIDFILE" ] && kill "$(cat "$HITS_PIDFILE" 2>/dev/null)" 2>/dev/null
+pkill -f "iperf3 -s -p $PORT" 2>/dev/null
+sleep 1
 HITS_MODE=0
 if start_hits_listener; then HITS_MODE=1; elif ! start_server; then close_firewall; exit 1; fi
 echo "等本地端连接，自动测回程...（测完自动弹选项，30分钟自动停）"
@@ -352,6 +368,10 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
     LAST_LOG_SIZE=$LOG_SIZE
     [ "$RETURN_DONE" -eq 1 ] && [ "$ESTAB" -gt 0 ] && SEEN_SPEED=1
   fi
+  if [ "$RETURN_DONE" -eq 0 ] && [ "$HITS_MODE" -eq 1 ] && ! kill -0 "$HITS_PID" 2>/dev/null; then
+    # 监听死了本地永远连不上：重启监听，还不行就先起测速服务保底
+    if start_hits_listener; then :; else HITS_MODE=0; start_server || { cleanup_all ask; exit 1; }; fi
+  fi
   if [ "$RETURN_DONE" -eq 0 ]; then
     PEER=""
     [ -f "$PEERFILE" ] && PEER="$(cat "$PEERFILE" 2>/dev/null)"
@@ -365,6 +385,7 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
       if [ "$HITS_MODE" -eq 1 ]; then
         for _ in $(seq 1 20); do kill -0 "$HITS_PID" 2>/dev/null || break; sleep 0.5; done
         kill "$HITS_PID" 2>/dev/null; HITS_PID=""
+HITS_PIDFILE="/tmp/vps-line-test-hits.pid"
         start_server || { cleanup_all ask; exit 1; }
       fi
       LAST_ACTIVE=$(date +%s)

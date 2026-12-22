@@ -225,8 +225,13 @@ function Start-HitsListener {
             $client.Close(); $listener.Stop()
         } catch { }
     } -ArgumentList $Port, $script:PeerFile, $script:HitsFile
-    Start-Sleep -Seconds 1
-    return ($script:HitsJob -and $script:HitsJob.State -eq "Running")
+    # 确认真在监听再报就绪，任务活着不等于端口开着
+    for ($i = 0; $i -lt 10; $i++) {
+        if (-not $script:HitsJob -or $script:HitsJob.State -ne "Running") { return $false }
+        if (@(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue).Count -gt 0) { return $true }
+        Start-Sleep -Milliseconds 500
+    }
+    return $false
 }
 
 Write-Host "Pi节点VPS线路测试 · VPS端（Windows）" -ForegroundColor Cyan
@@ -273,6 +278,11 @@ try {
             $lastActive = Get-Date
             $lastLogSize = $logSize
             if ($returnDone -and $estab -gt 0) { $seenSpeed = $true }
+        }
+        if (-not $returnDone -and $script:HitsMode -and (-not $script:HitsJob -or $script:HitsJob.State -ne "Running")) {
+            # 监听死了本地永远连不上：重启监听，还不行就先起测速服务保底
+            $script:HitsMode = Start-HitsListener
+            if (-not $script:HitsMode -and -not (Start-Server)) { break }
         }
         if (-not $returnDone) {
             $peer = Get-PeerIp
