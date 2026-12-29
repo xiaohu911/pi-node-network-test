@@ -1,5 +1,5 @@
 #!/bin/bash
-# 服务端一键（合并版）：OpenVPN 先装 → frp → 系统优化 → 倒计时重启（三项各自可跳过）
+# 服务端一键（合并版）：OpenVPN 先装 → frp → 系统优化 → 手动重启（三项各自可跳过）
 # 用法：VPS 上 root 运行  bash server.sh
 # 换协议：重新运行本脚本，选另一个协议即可，旧端口自动回收
 # 测试用：NO_REBOOT=1 bash server.sh   （只装不重启）
@@ -74,7 +74,7 @@ ask_install() {  # $1=名称 $2=跳过环境变量名；回车=装，n=跳过
 }
 
 echo "========== 服务端一键（OpenVPN + frp + 系统优化）=========="
-echo "顺序：先装 OpenVPN 并提示复制配置，再装 frp，最后系统优化并倒计时重启"
+echo "顺序：先装 OpenVPN 并提示复制配置，再装 frp，最后系统优化，完成后手动重启"
 echo "不想装哪项就在下面输入 n 跳过，跳过的不会动它原来的服务和配置"
 DO_OVPN=0; DO_FRP=0; DO_SYSOPT=0
 if ask_install "OpenVPN" SKIP_OPENVPN; then DO_OVPN=1; fi
@@ -304,32 +304,19 @@ echo
 echo "----- 第三步：系统优化已跳过 -----"
 fi
 
-# ---------- 完成 + 5 秒倒计时重启（可取消）----------
+# ---------- 完成 + 手动重启提示（不自动重启）----------
 echo
 echo "================ 全部装好了 ================"
 if [ "$DO_OVPN" = 1 ]; then echo "OpenVPN：$OVPN_PROTO $OVPN_PORT，状态 $(systemctl is-active openvpn-server@server)，客户端文件 /root/pi.ovpn"; else echo "OpenVPN：已跳过（原来的不动）"; fi
 if [ "$DO_FRP" = 1 ]; then echo "frp：$FRP_PROTO $FRP_PORT，状态 $(systemctl is-active frps)，本地 frpc.toml 按上面打印的对齐 4 处"; else echo "frp：已跳过（原来的不动）"; fi
-if [ "$DO_SYSOPT" = 1 ]; then echo "系统优化：已写入，重启后全部生效；装好的服务都已设开机自启，重启后自动回来"; else echo "系统优化：已跳过，不需要重启"; fi
+if [ "$DO_SYSOPT" = 1 ]; then echo "系统优化：已写入，手动重启后全部生效；装好的服务都已设开机自启，重启后自动回来"; else echo "系统优化：已跳过，不需要重启"; fi
 echo "换协议：重新运行本脚本选另一个，旧端口自动回收；OpenVPN 客户端文件会重新生成，要重新复制"
 echo "=============================================="
-if [ "$DO_SYSOPT" = 0 ]; then
-  echo "没装系统优化，不用重启，装好的已经在跑了"
-  exit 0
-fi
-if [ -n "${NO_REBOOT:-}" ]; then
-  echo "NO_REBOOT 已设置：不重启。手动重启命令：reboot"
-  exit 0
-fi
 echo
-echo "5 秒后自动重启完成优化。想取消：按 c 或 n，或按 Ctrl+C"
-for i in 5 4 3 2 1; do
-  printf '\r%d 秒后重启…（按 c 取消）' "$i"
-  key=""
-  if [ -t 0 ]; then read -r -t 1 -n 1 key 2>/dev/null || true; else sleep 1; fi
-  case "$key" in
-    c|C|n|N) echo; echo "已取消重启。优化已写入，下次手动重启（reboot）后全部生效"; exit 0 ;;
-  esac
-done
-echo
-echo "现在重启…"
-systemctl reboot || reboot
+echo "先看完上面的配置，把 frpc.toml 的 4 处对齐、/root/pi.ovpn 复制好，确认没问题再手动重启。"
+if [ "$DO_SYSOPT" = 1 ]; then
+  echo "手动重启命令（自己输入）：reboot"
+else
+  echo "没装系统优化，不用重启，装好的已经在跑了。"
+fi
+exit 0

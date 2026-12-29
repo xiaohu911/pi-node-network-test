@@ -29,8 +29,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/xiaohu911/pi-node-network-te
 2. **再装 frp**，打印本地 `frpc.toml` 全文，每行带注释，标了要改的 4 处（IP、端口、token、协议）；
 3. **最后系统优化**（BBR + fq、缓冲 64MiB、MTU 探测、Fast Open、连接队列等，
    写入 `/etc/sysctl.d/99-server-oneclick.conf`，立即生效一部分）；
-4. **5 秒倒计时自动重启**完成优化，倒计时内按 `c` 或 `n`（或 Ctrl+C）可取消，
-   取消后下次手动 `reboot` 同样全部生效。两个服务都已设开机自启，重启后自动回来。
+4. **不自动重启**：先看完打印的 frpc.toml 配置、复制好 `/root/pi.ovpn`，确认没问题后
+   自己手动输入 `reboot` 重启，系统优化重启后全部生效。两个服务都已设开机自启，重启后自动回来。
 
 - **三项各自可跳过**：开头逐项问「装 OpenVPN 吗 / 装 frp 吗 / 装系统优化吗」，
   直接回车 = 装，输入 `n` = 跳过。跳过的不会动它原来的服务和配置；
@@ -39,7 +39,6 @@ bash <(curl -fsSL https://raw.githubusercontent.com/xiaohu911/pi-node-network-te
 - 开头选协议：`1 = TCP`（OpenVPN TCP + frp TCP），`2 = UDP/QUIC`（OpenVPN UDP + frp QUIC）。
   只装系统优化时不问协议和端口。
 - 端口和 token：直接回车 = 随机高位端口 / 随机 token，也可以手动填自己的。
-- 只装不重启（测试用）：`NO_REBOOT=1 bash server.sh`。
 
 ## openvpn.sh
 
