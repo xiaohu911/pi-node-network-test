@@ -145,8 +145,8 @@ cleanup_all() {
   stop_service
   local choice="1"
   if [ "${1:-}" = "ask" ] && [ -r /dev/tty ]; then
-    printf "工具去留？1) 保留工具并停止（下次免下载，回车默认） 2) 删除工具并停止: " > /dev/tty
-    read -r choice < /dev/tty || choice="1"
+    printf "工具去留？1) 保留工具并停止（下次免下载，回车默认） 2) 删除工具并停止: " > /dev/tty 2>/dev/null
+    read -r choice < /dev/tty 2>/dev/null || choice="1"
   fi
   if [ "$choice" = "2" ]; then
     if [ -f "$MARKER" ]; then
@@ -171,20 +171,78 @@ cleanup_all() {
 
 if [ "${1:-}" = "stop" ]; then cleanup_all ask; exit 0; fi
 
+PKG_REFRESHED=0
+# 装任何工具前先更新软件列表（只更新一次）：新机器列表常是空的，
+# 不 update 直接装会报 Unable to locate package。坏源报错忽略，其余源照常更新。
+pkg_refresh() {
+  [ "$PKG_REFRESHED" -eq 1 ] && return 0
+  PKG_REFRESHED=1
+  echo "更新软件列表..."
+  if command -v apt-get >/dev/null 2>&1; then
+    sudo_cmd dpkg --configure -a >/dev/null 2>&1 || true
+    sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get update -qq \
+      -o DPkg::Lock::Timeout=120 -o Acquire::Check-Valid-Until=false \
+      --allow-releaseinfo-change 2>/tmp/vps-line-test-apt.err || true
+  elif command -v dnf >/dev/null 2>&1; then sudo_cmd dnf makecache -q >/dev/null 2>&1 || true
+  elif command -v yum >/dev/null 2>&1; then sudo_cmd yum makecache -q >/dev/null 2>&1 || true
+  elif command -v apk >/dev/null 2>&1; then sudo_cmd apk update -q >/dev/null 2>&1 || true
+  fi
+}
+# apt 兜底源：原源全坏/为空/只有 https 但缺证书时，临时加官方 http 源装完即删
+apt_fallback_source() {
+  local id="" codename=""
+  [ -r /etc/os-release ] && . /etc/os-release && id="${ID:-}" && codename="${VERSION_CODENAME:-}"
+  [ -n "$codename" ] || return 1
+  case "$id" in
+    debian) printf 'deb http://deb.debian.org/debian %s main
+deb http://deb.debian.org/debian-security %s-security main
+' "$codename" "$codename" ;;
+    ubuntu) printf 'deb http://archive.ubuntu.com/ubuntu %s main universe
+deb http://archive.ubuntu.com/ubuntu %s-updates main universe
+deb http://security.ubuntu.com/ubuntu %s-security main universe
+' "$codename" "$codename" "$codename" ;;
+    *) return 1 ;;
+  esac | sudo_cmd tee /etc/apt/sources.list.d/vps-line-test-fallback.list >/dev/null 2>&1
+}
 pkg_install() {
   # 全国各地 VPS 系统不一：Debian/Ubuntu、CentOS/Rocky/Alma、Alpine 都覆盖
+  pkg_refresh
   if command -v apt-get >/dev/null 2>&1; then
-    # 先直接装：机器上有坏源（如第三方源失效）时 update 会报错，但不该拖死安装
-    if sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@"; then return 0; fi
-    # 直接装不上再更新列表，坏源报错忽略，其余源照常更新
-    sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>/tmp/vps-line-test-apt.err || true
-    if sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@"; then return 0; fi
+    if sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+        -o DPkg::Lock::Timeout=120 "$@"; then return 0; fi
+    # 还装不上：多半原源坏了，加官方兜底源再更新再装，装完删兜底源
+    if apt_fallback_source; then
+      sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get update -qq \
+        -o DPkg::Lock::Timeout=120 -o Acquire::Check-Valid-Until=false \
+        --allow-releaseinfo-change 2>/tmp/vps-line-test-apt.err || true
+      if sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+          -o DPkg::Lock::Timeout=120 "$@"; then
+        sudo_cmd rm -f /etc/apt/sources.list.d/vps-line-test-fallback.list
+        return 0
+      fi
+      sudo_cmd rm -f /etc/apt/sources.list.d/vps-line-test-fallback.list
+    fi
     echo "安装失败。常见原因：系统里有失效的第三方软件源拖累。可先删掉报错的源文件（/etc/apt/sources.list.d/ 下对应文件）再重跑。"
     grep -m1 -E "^E:" /tmp/vps-line-test-apt.err 2>/dev/null || true
     return 1
-  elif command -v dnf >/dev/null 2>&1; then sudo_cmd dnf install -y -q "$@"
-  elif command -v yum >/dev/null 2>&1; then sudo_cmd yum install -y -q "$@"
-  elif command -v apk >/dev/null 2>&1; then sudo_cmd apk add --no-cache -q "$@"
+  elif command -v dnf >/dev/null 2>&1; then
+    sudo_cmd dnf install -y -q "$@" && return 0
+    # iperf3 等包在部分 RHEL 系要 EPEL 源
+    sudo_cmd dnf install -y -q epel-release >/dev/null 2>&1 || true
+    sudo_cmd dnf install -y -q "$@"
+  elif command -v yum >/dev/null 2>&1; then
+    sudo_cmd yum install -y -q "$@" && return 0
+    sudo_cmd yum install -y -q epel-release >/dev/null 2>&1 || true
+    sudo_cmd yum install -y -q "$@"
+  elif command -v apk >/dev/null 2>&1; then
+    sudo_cmd apk add --no-cache -q "$@" && return 0
+    # iperf3/traceroute 在 Alpine community 仓，没启用就补上再装
+    local ver; ver="$(cut -d. -f1,2 /etc/alpine-release 2>/dev/null)"
+    if [ -n "$ver" ] && ! grep -q "v$ver/community" /etc/apk/repositories 2>/dev/null; then
+      echo "https://dl-cdn.alpinelinux.org/alpine/v$ver/community" | sudo_cmd tee -a /etc/apk/repositories >/dev/null 2>&1
+      sudo_cmd apk update -q >/dev/null 2>&1 || true
+    fi
+    sudo_cmd apk add --no-cache -q "$@"
   else return 1; fi
 }
 pkg_remove() {
@@ -194,14 +252,40 @@ pkg_remove() {
   elif command -v apk >/dev/null 2>&1; then sudo_cmd apk del -q "$@" >/dev/null 2>&1
   else return 1; fi
 }
+# 依赖一次查齐、一次装齐：iperf3 测速、python3 传回程结果、ss 查端口、
+# curl 拿公网IP/下nexttrace、traceroute 测回程、timeout 限时、ca证书 https 下载。
+# 缺哪个装哪个；整批装失败再逐个装，一个坏包不拖死 iperf3。
 ensure_iperf3() {
-  if ! command -v iperf3 >/dev/null 2>&1; then
-    echo "临时安装iperf3..."
-    if pkg_install iperf3; then touch "$MARKER"
-    else echo "安装失败，确认系统与网络后重试（支持 Debian/Ubuntu/CentOS/Rocky/Alma/Alpine）。"; exit 1; fi
+  if [ "$(id -u)" -ne 0 ] && ! command -v sudo >/dev/null 2>&1; then
+    echo "需要 root 或 sudo 才能装工具，请用 root 登录重跑。"; exit 1
   fi
-  command -v python3 >/dev/null 2>&1 || pkg_install python3 >/dev/null 2>&1 || true
-  command -v ss >/dev/null 2>&1 || pkg_install iproute2 >/dev/null 2>&1 || pkg_install iproute >/dev/null 2>&1 || true
+  local missing="" had_iperf=1 had_tr=1
+  command -v iperf3 >/dev/null 2>&1 || { missing="$missing iperf3"; had_iperf=0; }
+  command -v python3 >/dev/null 2>&1 || missing="$missing python3"
+  if ! command -v ss >/dev/null 2>&1; then
+    if command -v apt-get >/dev/null 2>&1 || command -v apk >/dev/null 2>&1; then missing="$missing iproute2"
+    else missing="$missing iproute"; fi
+  fi
+  command -v curl >/dev/null 2>&1 || missing="$missing curl"
+  [ -f /etc/ssl/certs/ca-certificates.crt ] || missing="$missing ca-certificates"
+  if ! command -v traceroute >/dev/null 2>&1 && ! command -v tracepath >/dev/null 2>&1; then
+    missing="$missing traceroute"; had_tr=0
+  fi
+  command -v timeout >/dev/null 2>&1 || missing="$missing coreutils"
+  if [ -n "$missing" ]; then
+    echo "临时安装缺失工具:$missing"
+    # shellcheck disable=SC2086
+    if ! pkg_install $missing; then
+      local p
+      for p in $missing; do pkg_install "$p" >/dev/null 2>&1 || true; done
+    fi
+  fi
+  [ "$had_iperf" -eq 0 ] && command -v iperf3 >/dev/null 2>&1 && touch "$MARKER"
+  [ "$had_tr" -eq 0 ] && command -v traceroute >/dev/null 2>&1 && touch "$TR_MARKER"
+  if ! command -v iperf3 >/dev/null 2>&1; then
+    echo "iperf3 安装失败，确认系统与网络后重试（支持 Debian/Ubuntu/CentOS/Rocky/Alma/Alpine）。"
+    exit 1
+  fi
 }
 
 start_server() {
@@ -374,7 +458,7 @@ open_firewall
 trap 'cleanup_all ask; exit 0' HUP INT TERM
 VPS_IP=""
 for u in https://api4.ipify.org https://api.ipify.org https://ifconfig.me/ip; do
-  VPS_IP="$(curl -4 -s -m 5 "$u" 2>/dev/null | tr -d ' \n\r')"
+  VPS_IP="$({ curl -4 -s -m 5 "$u" 2>/dev/null || wget -qO- -T 5 "$u" 2>/dev/null; } | tr -d ' \n\r')"
   echo "$VPS_IP" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' && break || VPS_IP=""
 done
 if [ -z "$VPS_IP" ]; then
@@ -412,7 +496,7 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
   # iperf3 阶段进程没了 = 30分钟到/被停，退出清理；回程阶段还没起 iperf3 不算
   if { [ ! -f "$PIDFILE" ] || ! kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; }; then break; fi
   NOW=$(date +%s)
-  LOG_SIZE=$(stat -c%s "$LOG" 2>/dev/null || echo 0)
+  LOG_SIZE=$(stat -c%s "$LOG" 2>/dev/null || wc -c < "$LOG" 2>/dev/null || echo 0)
   ESTAB=0
   if command -v ss >/dev/null 2>&1; then
     ESTAB=$(ss -tnH state established 2>/dev/null | awk -v p=":$PORT" '$3 ~ p"$"' | wc -l)
@@ -433,7 +517,7 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
       test_return_auto "$PEER"
       LAST_ACTIVE=$(date +%s)
       RETURN_AT=$LAST_ACTIVE
-      LAST_LOG_SIZE=$(stat -c%s "$LOG" 2>/dev/null || echo 0)
+      LAST_LOG_SIZE=$(stat -c%s "$LOG" 2>/dev/null || wc -c < "$LOG" 2>/dev/null || echo 0)
     fi
   elif [ "$SEEN_SPEED" -eq 1 ] && [ $((NOW - LAST_ACTIVE)) -ge 15 ]; then
     echo "本地测完，自动停止。"
