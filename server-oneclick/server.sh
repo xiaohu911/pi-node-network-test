@@ -33,7 +33,38 @@ open_fw() {  # 放行一个端口：$1=协议 $2=端口
 }
 save_fw() {
   command -v netfilter-persistent >/dev/null && netfilter-persistent save >/dev/null 2>&1 || true
-  if [ -d /etc/iptables ] && command -v iptables-save >/dev/null; then iptables-save > /etc/iptables/rules.v4 2>/dev/null || true; fi
+  if [ -d /etc/iptables ] && command -v iptables-save >/dev/null; then
+    # OpenVPN 的链/规则由 iptables-openvpn 服务开机自己重建，不能存进 rules.v4：
+    # 存了的话重启恢复时链已存在，服务会报 already exists 起不来（东京实锤）
+    iptables-save 2>/dev/null | grep -vE 'OPENVPN_INSTALL_FORWARD|10\.8\.0\.0/24' > /etc/iptables/rules.v4 2>/dev/null || true
+  fi
+}
+cleanup_ovpn_fw() {  # 清旧 OpenVPN 防火墙残留：链还在时安装器会直接失败退出
+  command -v iptables >/dev/null || return 0
+  systemctl stop iptables-openvpn >/dev/null 2>&1 || true
+  if [ -x /etc/iptables/rm-openvpn-rules.sh ]; then /etc/iptables/rm-openvpn-rules.sh >/dev/null 2>&1 || true; fi
+  # 旧版卸载没清干净、rules.v4 恢复等残留：逐条删引用残留链/10.8 网段的规则，删到没有为止
+  local t c line
+  for t in filter nat; do
+    for c in INPUT FORWARD POSTROUTING; do
+      while line=$(iptables -t "$t" -S "$c" 2>/dev/null | grep -E 'OPENVPN_INSTALL_FORWARD|10\.8\.0\.0/24' | head -1); [ -n "$line" ]; do
+        eval "iptables -t $t ${line/#-A/-D}" >/dev/null 2>&1 || break
+      done
+    done
+  done
+  iptables -F OPENVPN_INSTALL_FORWARD >/dev/null 2>&1 || true
+  iptables -X OPENVPN_INSTALL_FORWARD >/dev/null 2>&1 || true
+}
+ensure_tools() {  # Ubuntu/Debian 常规系统：缺 curl/ss/tar 就用 apt 补（最小化镜像常见）
+  local miss=""
+  for x in curl ss tar; do command -v "$x" >/dev/null || miss="$miss $x"; done
+  [ -z "$miss" ] && return 0
+  if command -v apt-get >/dev/null; then
+    echo "缺工具$miss，用 apt 安装…"
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl iproute2 tar ca-certificates >/dev/null 2>&1 || true
+  fi
+  for x in curl ss tar; do command -v "$x" >/dev/null || { echo "缺 $x 且装不上，请先手动安装再跑（Ubuntu/Debian：apt install curl iproute2 tar）"; exit 1; }; done
 }
 
 ask_install() {  # $1=名称 $2=跳过环境变量名；回车=装，n=跳过
@@ -81,6 +112,7 @@ if [ "$DO_FRP" = 1 ]; then
   fi
 fi
 echo "本次设置：OpenVPN=$([ "$DO_OVPN" = 1 ] && echo "$OVPN_PROTO:$OVPN_PORT" || echo 跳过) / frp=$([ "$DO_FRP" = 1 ] && echo "$FRP_PROTO:$FRP_PORT" || echo 跳过) / 系统优化=$([ "$DO_SYSOPT" = 1 ] && echo 装 || echo 跳过)"
+if [ "$DO_OVPN" = 1 ] || [ "$DO_FRP" = 1 ]; then ensure_tools; fi
 PUBIP=$(curl -4 -fsS -m 3 https://ip.sb 2>/dev/null || echo "改成你的VPS公网IP")
 
 # 回收上次旧端口，停旧服务（换协议靠重跑）
@@ -109,9 +141,11 @@ if [ "$DO_OVPN" = 1 ]; then
 echo
 echo "----- 第一步：安装 OpenVPN -----"
 curl -fsSL https://raw.githubusercontent.com/angristan/openvpn-install/master/openvpn-install.sh -o /tmp/openvpn-install.sh
-if [ -e /etc/openvpn/server/server.conf ]; then bash /tmp/openvpn-install.sh uninstall --force >/tmp/openvpn-install.log 2>&1 || true; fi
+cleanup_ovpn_fw
+if [ -e /etc/openvpn/server/server.conf ]; then bash /tmp/openvpn-install.sh uninstall --force >/tmp/openvpn-uninstall.log 2>&1 || true; fi
+cleanup_ovpn_fw
 rm -f /root/pi.ovpn
-bash /tmp/openvpn-install.sh install --port "$OVPN_PORT" --protocol "$OVPN_PROTO" --tls-sig crypt --cipher AES-128-GCM --client pi >/tmp/openvpn-install.log 2>&1 || { tail -20 /tmp/openvpn-install.log; exit 1; }
+bash /tmp/openvpn-install.sh install --port "$OVPN_PORT" --protocol "$OVPN_PROTO" --tls-sig crypt --cipher AES-128-GCM --client pi >/tmp/openvpn-install.log 2>&1 || { tail -20 /tmp/openvpn-install.log; echo "详细日志：/root/openvpn-install.log"; exit 1; }
 # 优化参数：小包不延迟、MTU 对齐、缓冲加大（TCP 版多一条 tcp-nodelay）
 sed -i -E '/^(tcp-nodelay|tun-mtu|mssfix|sndbuf|rcvbuf|txqueuelen|explicit-exit-notify)( |$)/d' /etc/openvpn/server/server.conf
 {

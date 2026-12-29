@@ -14,6 +14,33 @@ pick_port() {  # 随机高位端口：20000-59999，避开 31400-31409 和已占
   done
 }
 
+
+cleanup_ovpn_fw() {  # 清旧 OpenVPN 防火墙残留：链还在时安装器会直接失败退出
+  command -v iptables >/dev/null || return 0
+  systemctl stop iptables-openvpn >/dev/null 2>&1 || true
+  if [ -x /etc/iptables/rm-openvpn-rules.sh ]; then /etc/iptables/rm-openvpn-rules.sh >/dev/null 2>&1 || true; fi
+  local t c line
+  for t in filter nat; do
+    for c in INPUT FORWARD POSTROUTING; do
+      while line=$(iptables -t "$t" -S "$c" 2>/dev/null | grep -E 'OPENVPN_INSTALL_FORWARD|10\.8\.0\.0/24' | head -1); [ -n "$line" ]; do
+        eval "iptables -t $t ${line/#-A/-D}" >/dev/null 2>&1 || break
+      done
+    done
+  done
+  iptables -F OPENVPN_INSTALL_FORWARD >/dev/null 2>&1 || true
+  iptables -X OPENVPN_INSTALL_FORWARD >/dev/null 2>&1 || true
+}
+ensure_tools() {  # Ubuntu/Debian：缺 curl/ss 就用 apt 补
+  local miss=""
+  for x in curl ss; do command -v "$x" >/dev/null || miss="$miss $x"; done
+  [ -z "$miss" ] && return 0
+  if command -v apt-get >/dev/null; then
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl iproute2 ca-certificates >/dev/null 2>&1 || true
+  fi
+  for x in curl ss; do command -v "$x" >/dev/null || { echo "缺 $x 且装不上，请先 apt install curl iproute2 再跑"; exit 1; }; done
+}
+
 echo "========== OpenVPN 服务端一键 =========="
 echo "选协议：1 = TCP    2 = UDP"
 read -r -p "输入 1 或 2，直接回车默认 1：" CHOICE
@@ -32,6 +59,7 @@ else
   PORT=$(pick_port)
 fi
 echo "本次设置：OpenVPN $PROTO，端口 $PORT"
+ensure_tools
 
 # 回收上次旧端口，停旧服务（和合并脚本 server.sh 共用状态文件，只动 OpenVPN 部分）
 STATE=/etc/server-oneclick.state
@@ -46,7 +74,9 @@ systemctl stop openvpn-server@server 2>/dev/null || true
 if ss -tuln 2>/dev/null | grep -q ":$PORT "; then echo "端口 $PORT 已被别的程序占用，换一个再跑"; exit 1; fi
 
 curl -fsSL https://raw.githubusercontent.com/angristan/openvpn-install/master/openvpn-install.sh -o /tmp/openvpn-install.sh
-if [ -e /etc/openvpn/server/server.conf ]; then bash /tmp/openvpn-install.sh uninstall --force >/tmp/openvpn-install.log 2>&1 || true; fi
+cleanup_ovpn_fw
+if [ -e /etc/openvpn/server/server.conf ]; then bash /tmp/openvpn-install.sh uninstall --force >/tmp/openvpn-uninstall.log 2>&1 || true; fi
+cleanup_ovpn_fw
 rm -f /root/pi.ovpn
 bash /tmp/openvpn-install.sh install --port "$PORT" --protocol "$PROTO" --tls-sig crypt --cipher AES-128-GCM --client pi >/tmp/openvpn-install.log 2>&1 || { tail -20 /tmp/openvpn-install.log; exit 1; }
 
@@ -93,7 +123,7 @@ if command -v iptables >/dev/null; then
   iptables -C INPUT -p "$PROTO" --dport "$PORT" -j ACCEPT 2>/dev/null || iptables -I INPUT -p "$PROTO" --dport "$PORT" -j ACCEPT
 fi
 command -v netfilter-persistent >/dev/null && netfilter-persistent save >/dev/null 2>&1 || true
-if [ -d /etc/iptables ] && command -v iptables-save >/dev/null; then iptables-save > /etc/iptables/rules.v4 2>/dev/null || true; fi
+if [ -d /etc/iptables ] && command -v iptables-save >/dev/null; then iptables-save 2>/dev/null | grep -vE 'OPENVPN_INSTALL_FORWARD|10\.8\.0\.0/24' > /etc/iptables/rules.v4 2>/dev/null || true; fi  # OpenVPN 链由服务开机重建，存进去重启会撞 already exists
 printf 'OLD_FRP_PORT=%s\nOLD_FRP_FW=%s\nOLD_OVPN_PORT=%s\nOLD_OVPN_PROTO=%s\n' \
   "$OLD_FRP_PORT" "$OLD_FRP_FW" "$PORT" "$PROTO" > "$STATE"
 
