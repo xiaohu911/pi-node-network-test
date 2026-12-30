@@ -8,7 +8,7 @@ PORT="${PORT:-47101}"
 EDITION="${1:-intl}"  # domestic=国内版只打印国内版本地命令，intl=国际版
 # 本地端命令固定指向本版发布提交，防 raw main 缓存下到旧版与 VPS 端端口不匹配。
 # 发版流程：先推脚本拿到提交号，再把此处与 README 同步成该提交号后二次推送（home-test 两次之间不变）。
-RELEASE_COMMIT="f13d64df4573603a893c4cc6f9967069acae7a62"
+RELEASE_COMMIT="d6a739d2975123dc034e0131d1c394ee6dd2ed3d"
 HITS_PORT=$((PORT+1))
 PIDFILE="/tmp/vps-line-test-iperf3.pid"
 MARKER="/tmp/vps-line-test-installed-by-script"
