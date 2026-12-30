@@ -26,20 +26,11 @@ $script:ExitRouteGateway = ""
 function Say($t) { Write-Host $t }
 function GoodColor($v,$g,$y) { if ($null -eq $v) { "Gray" } elseif ($v -ge $g) { "Green" } elseif ($v -ge $y) { "Yellow" } else { "Red" } }
 function BadColor($v,$g,$y) { if ($null -eq $v) { "Gray" } elseif ($v -le $g) { "Green" } elseif ($v -le $y) { "Yellow" } else { "Red" } }
-function SaySeg($segs) {
-    foreach ($seg in $segs) {
-        if ($seg -is [string]) { Write-Host $seg -NoNewline; continue }
-        $color = "White"
-        try { $color = [System.ConsoleColor][string]$seg[1] } catch { }
-        Write-Host ([string]$seg[0]) -ForegroundColor $color -NoNewline
-    }
-    Write-Host ""
-}
 function Step($n, $t) { Write-Host "[$n] $t" -ForegroundColor Cyan }
 function Cleanup([bool]$RemoveTool = $false) {
     foreach ($ip in @($script:ExitRouteIps)) {
-        if ($ip -and $script:ExitRouteGateway) { route delete $ip mask 255.255.255.255 $script:ExitRouteGateway 2>$null | Out-Null }
-        elseif ($ip) { route delete $ip 2>$null | Out-Null }
+        if ($ip -and $script:ExitRouteGateway) { cmd /c "route delete $ip mask 255.255.255.255 $($script:ExitRouteGateway) >nul 2>&1" }
+        elseif ($ip) { cmd /c "route delete $ip >nul 2>&1" }
     }
     $script:ExitRouteIps = @(); $script:ExitRouteGateway = ""
     if ($script:RouteAdded -and $script:RouteVpsIp) {
@@ -192,7 +183,7 @@ try {
                 if (-not $ip -or $ip -eq $VpsIp) { continue }
                 $existing = @(Get-NetRoute -DestinationPrefix "$ip/32" -ErrorAction SilentlyContinue)
                 if ($existing | Where-Object { $_.NextHop -eq $exitGateway }) { continue }
-                route add $ip mask 255.255.255.255 $exitGateway metric 1 2>$null | Out-Null
+                cmd /c "route add $ip mask 255.255.255.255 $exitGateway metric 1 >nul 2>&1"
                 if ($LASTEXITCODE -eq 0) { $script:ExitRouteIps += $ip; $script:ExitRouteGateway = $exitGateway }
             }
         } catch { }
@@ -228,8 +219,8 @@ try {
         }
     } finally {
         foreach ($ip in @($script:ExitRouteIps)) {
-            if ($ip -and $script:ExitRouteGateway) { route delete $ip mask 255.255.255.255 $script:ExitRouteGateway 2>$null | Out-Null }
-            elseif ($ip) { route delete $ip 2>$null | Out-Null }
+            if ($ip -and $script:ExitRouteGateway) { cmd /c "route delete $ip mask 255.255.255.255 $($script:ExitRouteGateway) >nul 2>&1" }
+            elseif ($ip) { cmd /c "route delete $ip >nul 2>&1" }
         }
         $script:ExitRouteIps = @(); $script:ExitRouteGateway = ""
     }
@@ -304,7 +295,7 @@ $hopIps = @([regex]::Matches($script:TraceOut, "\d+\.\d+\.\d+\.\d+") | ForEach-O
 $routeKnown = ($premium -or $hopIps.Count -ge 8)
 $ispShow = if ($script:DetectedCity) { "$($script:DetectedCity)$Isp" } else { $Isp }
 $routeShow = if (-not $routeKnown) { "未测到" } elseif ($premium) { $premiumFull } else { "未见$premiumName" }
-SaySeg @(@("  运营商 ","White"),@($ispShow,"Green"),@(" · 去程 ","White"),@($routeShow,$(if ($premium) {"Green"} elseif ($routeKnown) {"Red"} else {"Gray"})))
+Say "运营商 $ispShow · 去程 $routeShow"
 
 # ---------- 免安装：自动下载 iperf3 绿色版到临时目录 ----------
 $Iperf3 = $null
@@ -341,7 +332,7 @@ if ($ping) {
     $vals = @($ping | ForEach-Object { if ($null -ne $_.ResponseTime) { $_.ResponseTime } elseif ($null -ne $_.Latency) { $_.Latency } })
     $avg = [math]::Round(($vals | Measure-Object -Average).Average); $pingAvg = $avg
     $loss = 100 - $ping.Count * 10
-    SaySeg @(@("  平均 ","White"),@("${avg}ms",(BadColor $avg 200 300)),@("，丢包 ","White"),@("${loss}%",(BadColor $loss 0 5)),@("（仅参考）","White"))
+    Say "ping 平均${avg}ms 丢包${loss}%（仅参考）"
 } else {
     Say "  ping不通（可能禁ping），继续。"
 }
@@ -466,8 +457,8 @@ if ($null -ne $tcpUpMbps -and $tcpUpMbps -lt 1) {
     $m2 = TcpMbps $tcpUp2; if ($null -ne $m2 -and $m2 -gt $tcpUpMbps) { $tcpUp = $tcpUp2; $tcpUpMbps = $m2 }
 }
 function FmtVal($v, $unit) { if ($null -eq $v) { "未测到" } else { "$v$unit" } }
-SaySeg @(@("UDP速率 上行","White"),@((FmtVal $script:UdpUpMbps ""),(GoodColor $script:UdpUpMbps 8 5)),@(" 下行","White"),@((FmtVal $script:UdpDownMbps ""),(GoodColor $script:UdpDownMbps 8 5)),@(" Mbps · 丢包 上行","White"),@((FmtVal $udpUpLoss "%"),(BadColor $udpUpLoss 1 5)),@(" 下行","White"),@((FmtVal $udpDownLoss "%"),(BadColor $udpDownLoss 1 5)))
-SaySeg @(@("TCP速率 上行","White"),@((FmtVal $tcpUpMbps ""),(GoodColor $tcpUpMbps 8 5)),@(" 下行","White"),@((FmtVal $tcpDownMbps ""),(GoodColor $tcpDownMbps 8 5)),@(" Mbps · 重传 上行","White"),@((FmtVal $tcpUpRe "%"),(BadColor $tcpUpRe 1 5)),@(" 下行","White"),@((FmtVal $tcpDownRe "%"),(BadColor $tcpDownRe 1 5)))
+Say "UDP速率 上行$(FmtVal $script:UdpUpMbps '') 下行$(FmtVal $script:UdpDownMbps '') Mbps · 丢包 上行$(FmtVal $udpUpLoss '%') 下行$(FmtVal $udpDownLoss '%')"
+Say "TCP速率 上行$(FmtVal $tcpUpMbps '') 下行$(FmtVal $tcpDownMbps '') Mbps · 重传 上行$(FmtVal $tcpUpRe '%') 下行$(FmtVal $tcpDownRe '%')"
 
 # 其他项测完再取回程结果：这时 VPS 早测完了，基本秒回；原连接断了就重连取
 if ($script:HitsPending -and -not $script:ReturnHitsByIsp -and $ReturnHits -lt 0 -and -not $script:ReturnHitsUnknown) {
@@ -572,12 +563,13 @@ if (-not $evening -and $verdict -eq "适合") { $verdictShow = "适合" }
 
 Say "================================================"
 if ($incomplete) {
-    SaySeg @(@("评分 ","White"),@("未测完，不评分","Red"),@("（$periodName）","White"))
+    Say "评分 未测完，不评分（$periodName）"
     if ($notes) { Say ("未测到：" + ($notes -join " · ")) }
     Say "确认VPS端在运行、安全组放行TCP+UDP $Port后重测。"
 } else {
     $rateLo1 = [math]::Round($rateLo,1); $rateHi1 = [math]::Round($rateHi,1)
-    SaySeg @(@("评分 ","White"),@("$score/9 $verdictShow",(GoodColor $score 7 4)),@("，预计在线率$rateLo1-$rateHi1（估算","White"),@$(if ($evening) { "）" } else { "，晚高峰复测）" }),"White"))
+    if ($evening) { $rateSuffix = "）" } else { $rateSuffix = "，晚高峰复测）" }
+    Say "评分 $score/9 $verdictShow，预计在线率$rateLo1-$rateHi1（估算$rateSuffix"
     if ($deducts) { Say ("扣分：" + ($deducts -join " · ")) } else { Say "扣分：无" }
     if ($notes) { Say ($notes -join " · ") }
 }
