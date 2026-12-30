@@ -110,6 +110,7 @@ try {
 $HitsPort = $Port + 1
 $triggerTcp = $null
 $script:HitsPending = $false
+$script:ReturnHitsUnknown = $false
 function Read-HitsReply($tcp, $waitSec) {
     if (-not $tcp) { return $null }
     try {
@@ -133,6 +134,7 @@ function Read-HitsReply($tcp, $waitSec) {
     return $null
 }
 function Apply-HitsReply($reply) {
+    if ($reply -match "HITS\s+x\b") { $script:ReturnHitsUnknown = $true; return $true }
     if ($reply -match "HITS\s+([0-3])\s+([0-3])\s+([0-3])") { $script:ReturnHitsByIsp = @{ "联通"=[int]$Matches[1]; "电信"=[int]$Matches[2]; "移动"=[int]$Matches[3] }; return $true }
     if ($reply -match "HITS\s+([0-3])") { $script:ReturnHits = [int]$Matches[1]; return $true }
     return $false
@@ -382,14 +384,30 @@ function UdpLoss($r) {
     }
     return $null
 }
+function UdpMbps($r) {
+    if (-not $r -or -not $r.end) { return $null }
+    # UDP 实测到达速率取接收端 bits_per_second，不是 -b 限速设定值；拿不到标未测到不造数
+    $cands = @($r.end.sum_received, $r.end.sum)
+    if ($r.end.streams) { foreach ($st in @($r.end.streams)) { $cands += $st.receiver; $cands += $st.udp } }
+    foreach ($c in $cands) {
+        if (-not $c) { continue }
+        if ($c.packets -and $c.packets -le 0) { continue }
+        if ($c.bits_per_second -and $c.bits_per_second -gt 0) { return [math]::Round($c.bits_per_second / 1000000, 2) }
+    }
+    return $null
+}
 function Run-Udp($reverse) {
     # 下行UDP偶发整轮无结果，自动重试最多2轮；
     # 包长1200避免大包分片被各地网络丢弃误判。
     for ($attempt = 1; $attempt -le 2; $attempt++) {
         $argsList = @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-l", "1200", "-t", "10")
         if ($reverse) { $argsList += "-R" }
-        $loss = UdpLoss (Run-Iperf $argsList)
-        if ($null -ne $loss) { return $loss }
+        $udpRes = Run-Iperf $argsList
+        $loss = UdpLoss $udpRes
+        if ($null -ne $loss) {
+            if ($reverse) { $script:UdpDownMbps = UdpMbps $udpRes } else { $script:UdpUpMbps = UdpMbps $udpRes }
+            return $loss
+        }
         if ($attempt -lt 2) {
             Say "  UDP$(if ($reverse) { '下行' } else { '上行' })未测到，自动重试..."
             Start-Sleep -Seconds 3
@@ -397,6 +415,7 @@ function Run-Udp($reverse) {
     }
     return $null
 }
+$script:UdpUpMbps = $null; $script:UdpDownMbps = $null
 $udpUpLoss = Run-Udp $false
 Start-Sleep -Seconds 2; $udpDownLoss = Run-Udp $true
 
@@ -439,14 +458,15 @@ if ($null -ne $tcpUpMbps -and $tcpUpMbps -lt 1) {
     $m2 = TcpMbps $tcpUp2; if ($null -ne $m2 -and $m2 -gt $tcpUpMbps) { $tcpUp = $tcpUp2; $tcpUpMbps = $m2 }
 }
 function FmtVal($v, $unit) { if ($null -eq $v) { "未测到" } else { "$v$unit" } }
-SaySeg @(@("  UDP丢包 上行","White"),@((FmtVal $udpUpLoss "%"),(BadColor $udpUpLoss 1 5)),@(" 下行","White"),@((FmtVal $udpDownLoss "%"),(BadColor $udpDownLoss 1 5)),@(" · TCP 上行","White"),@((FmtVal $tcpUpMbps " Mbps"),(GoodColor $tcpUpMbps 8 5)),@(" 下行","White"),@((FmtVal $tcpDownMbps " Mbps"),(GoodColor $tcpDownMbps 8 5)),@("，重传约上行 ","White"),@((FmtVal $tcpUpRe "%"),(BadColor $tcpUpRe 1 5)),@("/下行 ","White"),@((FmtVal $tcpDownRe "%"),(BadColor $tcpDownRe 1 5)))
+SaySeg @(@("  UDP速率 上行","White"),@((FmtVal $script:UdpUpMbps " Mbps"),(GoodColor $script:UdpUpMbps 4.5 3)),@(" 下行","White"),@((FmtVal $script:UdpDownMbps " Mbps"),(GoodColor $script:UdpDownMbps 4.5 3)),@(" · UDP丢包 上行","White"),@((FmtVal $udpUpLoss "%"),(BadColor $udpUpLoss 1 5)),@(" 下行","White"),@((FmtVal $udpDownLoss "%"),(BadColor $udpDownLoss 1 5)),@("（限速5M，UDP丢包越小越好，速率接近5M说明跑得满）","White"))
+SaySeg @(@("  TCP速率 上行","White"),@((FmtVal $tcpUpMbps " Mbps"),(GoodColor $tcpUpMbps 8 5)),@(" 下行","White"),@((FmtVal $tcpDownMbps " Mbps"),(GoodColor $tcpDownMbps 8 5)),@(" · TCP重传 上行","White"),@((FmtVal $tcpUpRe "%"),(BadColor $tcpUpRe 1 5)),@("/下行","White"),@((FmtVal $tcpDownRe "%"),(BadColor $tcpDownRe 1 5)),@("（限速10M，TCP丢包看重传，越小越好，速率接近10M说明跑得满）","White"))
 
 # 其他项测完再取回程结果：这时 VPS 早测完了，基本秒回；原连接断了就重连取
-if ($script:HitsPending -and -not $script:ReturnHitsByIsp -and $ReturnHits -lt 0) {
+if ($script:HitsPending -and -not $script:ReturnHitsByIsp -and $ReturnHits -lt 0 -and -not $script:ReturnHitsUnknown) {
     $reply = Read-HitsReply $triggerTcp 30
     if (-not (Apply-HitsReply $reply)) {
         if ($triggerTcp) { $triggerTcp.Close(); $triggerTcp = $null }
-        for ($retryN = 1; $retryN -le 4 -and -not $script:ReturnHitsByIsp -and $ReturnHits -lt 0; $retryN++) {
+        for ($retryN = 1; $retryN -le 4 -and -not $script:ReturnHitsByIsp -and $ReturnHits -lt 0 -and -not $script:ReturnHitsUnknown; $retryN++) {
             try {
                 $retryTcp = New-Object System.Net.Sockets.TcpClient
                 $iar = $retryTcp.BeginConnect($VpsIp, $HitsPort, $null, $null)
@@ -465,8 +485,8 @@ if ($script:HitsPending -and -not $script:ReturnHitsByIsp -and $ReturnHits -lt 0
         else { $ReturnHits = ($script:ReturnHitsByIsp.Values | Measure-Object -Maximum).Maximum }
     }
     if ($ReturnHits -lt 0) {
-        $rh = Read-Host "回程命中数没自动拿到，看 VPS 窗口填（0-3，直接回车跳过）"
-        if ($rh -match "^[0-3]$") { $ReturnHits = [int]$rh }
+        $script:ReturnHitsUnknown = $true
+        Say "  回程未测到（跳点隐藏，不扣分）"
     }
 }
 if ($triggerTcp) { $triggerTcp.Close(); $triggerTcp = $null }
@@ -475,37 +495,40 @@ if ($triggerTcp) { $triggerTcp.Close(); $triggerTcp = $null }
 Say ""
 # 任一项没测到 = 未测完，不评分，失败项标未测到，绝不拿空值给分
 $worstUdp = @($udpUpLoss, $udpDownLoss) | Where-Object { $null -ne $_ } | Measure-Object -Maximum | Select-Object -ExpandProperty Maximum
-$incomplete = (-not $routeKnown -or $ReturnHits -lt 0 -or $null -eq $udpUpLoss -or $null -eq $udpDownLoss -or $null -eq $tcpUpMbps -or $null -eq $tcpDownMbps)
+$incomplete = (-not $routeKnown -or $null -eq $udpUpLoss -or $null -eq $udpDownLoss -or $null -eq $tcpUpMbps -or $null -eq $tcpDownMbps)
 $score = 0; $reasons = @()
 if ($incomplete) {
     if (-not $routeKnown) { $reasons += "去程未测到（不计分）" }
     elseif ($premium) { $reasons += "去程进 $premiumName" }
     else { $reasons += "去程未见 $premiumName" }
-    if ($ReturnHits -lt 0) { $reasons += "回程未测到（不计分）" }
+    if ($ReturnHits -lt 0) { $reasons += "回程未测到（跳点隐藏，不扣分）" }
     else { $reasons += "回程 $premiumName 命中 $ReturnHits/3" }
-    $reasons += "UDP 丢包率（上行$(FmtVal $udpUpLoss '%') 下行$(FmtVal $udpDownLoss '%')）$(if ($null -eq $udpUpLoss -or $null -eq $udpDownLoss) { '（未测到，不计分）' })"
-    $reasons += "TCP 传输速率（上行 $(FmtVal $tcpUpMbps ' Mbps')、下行 $(FmtVal $tcpDownMbps ' Mbps')）$(if ($null -eq $tcpUpMbps -or $null -eq $tcpDownMbps) { '（未测到，不计分）' })"
+    $reasons += "UDP 速率（上行 $(FmtVal $script:UdpUpMbps ' Mbps')、下行 $(FmtVal $script:UdpDownMbps ' Mbps')）· UDP丢包率（上行$(FmtVal $udpUpLoss '%') 下行$(FmtVal $udpDownLoss '%')）$(if ($null -eq $udpUpLoss -or $null -eq $udpDownLoss) { '（未测到，不计分）' })"
+    $reasons += "TCP 传输速率（上行 $(FmtVal $tcpUpMbps ' Mbps')、下行 $(FmtVal $tcpDownMbps ' Mbps')）· TCP重传 上行$(FmtVal $tcpUpRe '%')/下行$(FmtVal $tcpDownRe '%')（TCP丢包看重传）$(if ($null -eq $tcpUpMbps -or $null -eq $tcpDownMbps) { '（未测到，不计分）' })"
 } else {
 if ($premium) { $score += 2; $reasons += "去程进 $premiumName（+2分）" } else { $reasons += "去程未见 $premiumName（0分，扣2分）" }
 if ($ReturnHits -ge 0) {
     if ($ReturnHits -ge 2) { $score += 2; $reasons += "回程 $premiumName 命中 $ReturnHits/3（+2分）" }
     elseif ($ReturnHits -ge 1) { $score += 1; $reasons += "回程 $premiumName 命中仅 $ReturnHits/3（混合池抽签）（+1分，扣1分）" }
     else { $reasons += "回程 0/3 未进 $premiumName（0分，扣2分）" }
-} else { $reasons += "回程未测（VPS 端脚本里可测）（0分，扣2分）" }
+} else { $reasons += "回程未测到（跳点隐藏，不扣分）" }
 if ($null -ne $worstUdp) {
-    if ($worstUdp -le 1) { $score += 3; $reasons += "UDP 丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）（+3分）" }
-    elseif ($worstUdp -le 5) { $score += 1; $reasons += "UDP 丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）（+1分，扣2分）" }
-    else { $reasons += "UDP 丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）（0分，扣3分）" }
+    if ($worstUdp -le 1) { $score += 3; $reasons += "UDP 速率（上行 $(FmtVal $script:UdpUpMbps ' Mbps')、下行 $(FmtVal $script:UdpDownMbps ' Mbps')）· UDP丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）（+3分）" }
+    elseif ($worstUdp -le 5) { $score += 1; $reasons += "UDP 速率（上行 $(FmtVal $script:UdpUpMbps ' Mbps')、下行 $(FmtVal $script:UdpDownMbps ' Mbps')）· UDP丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）（+1分，扣2分）" }
+    else { $reasons += "UDP 速率（上行 $(FmtVal $script:UdpUpMbps ' Mbps')、下行 $(FmtVal $script:UdpDownMbps ' Mbps')）· UDP丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）（0分，扣3分）" }
 }
 if ($null -ne $tcpUpMbps -and $null -ne $tcpDownMbps) {
     $reOk = (($null -eq $tcpUpRe -or $tcpUpRe -le 1) -and ($null -eq $tcpDownRe -or $tcpDownRe -le 1))
     $reBad = (($null -ne $tcpUpRe -and $tcpUpRe -gt 5) -or ($null -ne $tcpDownRe -and $tcpDownRe -gt 5))
+    $tcpReText = "TCP重传 上行$(FmtVal $tcpUpRe '%')/下行$(FmtVal $tcpDownRe '%')（限速10M，TCP丢包看重传，越小越好，速率接近10M说明跑得满）"
     if ($reOk -and $tcpUpMbps -ge 8 -and $tcpDownMbps -ge 8) {
-        $score += 2; $reasons += "TCP 传输速率（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）（+2分）"
+        $score += 2; $reasons += "TCP 传输速率（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）· $tcpReText（+2分）"
     } elseif (-not $reBad -and $tcpUpMbps -ge 5 -and $tcpDownMbps -ge 5) {
-        $score += 1; $reasons += "TCP 传输速率（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）（+1分，扣1分）"
+        $reWhy = if (-not $reOk) { "，TCP重传超过1%扣1分" } else { "，TCP速率未到8Mbps扣1分" }
+        $score += 1; $reasons += "TCP 传输速率（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）· $tcpReText$reWhy（+1分，扣1分）"
     } else {
-        $reasons += "TCP 传输速率（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）（0分，扣2分）"
+        $reWhy = if ($reBad) { "，TCP重传超过5%扣光" } else { "，TCP速率低于5Mbps扣光" }
+        $reasons += "TCP 传输速率（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）· $tcpReText$reWhy（0分，扣2分）"
     }
 }
 }
