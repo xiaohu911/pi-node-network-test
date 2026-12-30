@@ -9,7 +9,10 @@ param(
     [string]$Region = ""     # 省市，留空自动识别（不再手动问）
 )
 $ErrorActionPreference = "Continue"
+try { chcp 65001 | Out-Null } catch { }
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
 $script:TmpDir = Join-Path $env:TEMP "vps-line-test"
 $script:ToolCached = $false
 $script:ToolChoiceAsked = $false
@@ -73,7 +76,8 @@ try {
     $suspect = ($iface -match "TAP|OpenVPN|WireGuard|Wintun|TUN|sing|mihomo|clash|v2ray|Tailscale|Meta")
     if ($suspect) {
         Say ""
-        Say "检测到代理全隧道（$iface），成绩不准。可加临时直连绕过，测完自动删。现役中转机加直连可能晃连接。"
+        Say "检测到代理全隧道（$iface），成绩不准。"
+        Say "可加临时直连绕过，测完自动删。"
         $ans = Read-Host "加临时直连测吗？Y=加（推荐） N=不加，直接回车=加"
         if ($ans -notmatch "^[Nn]") {
             $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -151,7 +155,8 @@ if ($ReturnHits -lt 0) {
         if ($tryN -lt 5) { Write-Host ("等 VPS 端就绪... 还剩 {0} 秒" -f ((5 - $tryN) * 3)); Start-Sleep -Seconds 2 }
     }
     if (-not $connected) {
-        Say "连不上 VPS 测试端口：先在 VPS 上运行 VPS 端脚本，安全组放行 TCP+UDP $Port 与 TCP $HitsPort（来源 0.0.0.0/0），再回来测。"
+        Say "连不上 VPS 测试端口：先在 VPS 上运行 VPS 端脚本，"
+        Say "安全组放行 TCP+UDP $Port 与 TCP $HitsPort 后再测。"
         Cleanup; exit 1
     }
     Say "测试中，请稍后，预计1-2分钟..."
@@ -299,7 +304,7 @@ $hopIps = @([regex]::Matches($script:TraceOut, "\d+\.\d+\.\d+\.\d+") | ForEach-O
 $routeKnown = ($premium -or $hopIps.Count -ge 8)
 $ispShow = if ($script:DetectedCity) { "$($script:DetectedCity)$Isp" } else { $Isp }
 $routeShow = if (-not $routeKnown) { "未测到" } elseif ($premium) { $premiumFull } else { "未见$premiumName" }
-SaySeg @(@("  运营商 ","White"),@($ispShow,"Green"),@("                路由去程  ","White"),@($routeShow,$(if ($premium) {"Green"} elseif ($routeKnown) {"Red"} else {"Gray"})))
+SaySeg @(@("  运营商 ","White"),@($ispShow,"Green"),@(" · 去程 ","White"),@($routeShow,$(if ($premium) {"Green"} elseif ($routeKnown) {"Red"} else {"Gray"})))
 
 # ---------- 免安装：自动下载 iperf3 绿色版到临时目录 ----------
 $Iperf3 = $null
@@ -368,7 +373,7 @@ function Run-Iperf($argsList) {
 }
 
 # 3. UDP/TCP 双向
-Step 3 "UDP/TCP双向测速（约40秒）..."
+Step 3 "UDP/TCP双向测速（约40秒）"
 function UdpLoss($r) {
     if (-not $r -or -not $r.end) { return $null }
     # 不同 iperf3 版本/方向字段位置不一：下行(-R)常在 sum_received 或 streams.udp，
@@ -400,8 +405,9 @@ function Run-Udp($reverse) {
     # 下行UDP偶发整轮无结果，自动重试最多2轮；
     # 包长1200避免大包分片被各地网络丢弃误判。
     for ($attempt = 1; $attempt -le 2; $attempt++) {
-        $argsList = @("-c", $VpsIp, "-p", $Port, "-u", "-b", "5M", "-l", "1200", "-t", "10")
+        $argsList = @("-c", $VpsIp, "-p", $Port, "-u", "-b", "10M", "-l", "1200", "-t", "10")
         if ($reverse) { $argsList += "-R" }
+        Say "  UDP$(if ($reverse) { '下行' } else { '上行' })限速10Mb测试中..."
         $udpRes = Run-Iperf $argsList
         $loss = UdpLoss $udpRes
         if ($null -ne $loss) {
@@ -422,9 +428,11 @@ Start-Sleep -Seconds 2; $udpDownLoss = Run-Udp $true
 # 4. TCP 双向（与UDP合并显示）
 # Windows 版 iperf3 不报发送端重传数，改读系统 TCP 计数器前后差值，实测真重传
 $tcpStatsBefore = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetTcpIPv4Statistics()
+Say "  TCP上行限速10Mb测试中..."
 Start-Sleep -Seconds 2; $tcpUp = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-b", "10M", "-t", "10", "-O", "2")
 $tcpStatsAfter = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetTcpIPv4Statistics()
 $script:TcpUpRetransDelta = $tcpStatsAfter.SegmentsRetransmitted - $tcpStatsBefore.SegmentsRetransmitted
+ Say "  TCP下行限速10Mb测试中..."
  Start-Sleep -Seconds 2; $tcpDown = Run-Iperf @("-c", $VpsIp, "-p", $Port, "-b", "10M", "-t", "10", "-O", "2", "-R")
 function RetransRate($r) {
     if (-not $r) { return $null }
@@ -458,8 +466,8 @@ if ($null -ne $tcpUpMbps -and $tcpUpMbps -lt 1) {
     $m2 = TcpMbps $tcpUp2; if ($null -ne $m2 -and $m2 -gt $tcpUpMbps) { $tcpUp = $tcpUp2; $tcpUpMbps = $m2 }
 }
 function FmtVal($v, $unit) { if ($null -eq $v) { "未测到" } else { "$v$unit" } }
-SaySeg @(@("  UDP速率 上行","White"),@((FmtVal $script:UdpUpMbps " Mbps"),(GoodColor $script:UdpUpMbps 4.5 3)),@(" 下行","White"),@((FmtVal $script:UdpDownMbps " Mbps"),(GoodColor $script:UdpDownMbps 4.5 3)),@(" · UDP丢包 上行","White"),@((FmtVal $udpUpLoss "%"),(BadColor $udpUpLoss 1 5)),@(" 下行","White"),@((FmtVal $udpDownLoss "%"),(BadColor $udpDownLoss 1 5)),@("（限速5M，UDP丢包越小越好，速率接近5M说明跑得满）","White"))
-SaySeg @(@("  TCP速率 上行","White"),@((FmtVal $tcpUpMbps " Mbps"),(GoodColor $tcpUpMbps 8 5)),@(" 下行","White"),@((FmtVal $tcpDownMbps " Mbps"),(GoodColor $tcpDownMbps 8 5)),@(" · TCP重传 上行","White"),@((FmtVal $tcpUpRe "%"),(BadColor $tcpUpRe 1 5)),@("/下行","White"),@((FmtVal $tcpDownRe "%"),(BadColor $tcpDownRe 1 5)),@("（限速10M，TCP丢包看重传，越小越好，速率接近10M说明跑得满）","White"))
+SaySeg @(@("UDP速率 上行","White"),@((FmtVal $script:UdpUpMbps ""),(GoodColor $script:UdpUpMbps 8 5)),@(" 下行","White"),@((FmtVal $script:UdpDownMbps ""),(GoodColor $script:UdpDownMbps 8 5)),@(" Mbps · 丢包 上行","White"),@((FmtVal $udpUpLoss "%"),(BadColor $udpUpLoss 1 5)),@(" 下行","White"),@((FmtVal $udpDownLoss "%"),(BadColor $udpDownLoss 1 5)))
+SaySeg @(@("TCP速率 上行","White"),@((FmtVal $tcpUpMbps ""),(GoodColor $tcpUpMbps 8 5)),@(" 下行","White"),@((FmtVal $tcpDownMbps ""),(GoodColor $tcpDownMbps 8 5)),@(" Mbps · 重传 上行","White"),@((FmtVal $tcpUpRe "%"),(BadColor $tcpUpRe 1 5)),@(" 下行","White"),@((FmtVal $tcpDownRe "%"),(BadColor $tcpDownRe 1 5)))
 
 # 其他项测完再取回程结果：这时 VPS 早测完了，基本秒回；原连接断了就重连取
 if ($script:HitsPending -and -not $script:ReturnHitsByIsp -and $ReturnHits -lt 0 -and -not $script:ReturnHitsUnknown) {
@@ -496,41 +504,29 @@ Say ""
 # 任一项没测到 = 未测完，不评分，失败项标未测到，绝不拿空值给分
 $worstUdp = @($udpUpLoss, $udpDownLoss) | Where-Object { $null -ne $_ } | Measure-Object -Maximum | Select-Object -ExpandProperty Maximum
 $incomplete = (-not $routeKnown -or $null -eq $udpUpLoss -or $null -eq $udpDownLoss -or $null -eq $tcpUpMbps -or $null -eq $tcpDownMbps)
-$score = 0; $reasons = @()
+$score = 0; $deducts = @(); $notes = @()
 if ($incomplete) {
-    if (-not $routeKnown) { $reasons += "去程未测到（不计分）" }
-    elseif ($premium) { $reasons += "去程进 $premiumName" }
-    else { $reasons += "去程未见 $premiumName" }
-    if ($ReturnHits -lt 0) { $reasons += "回程未测到（跳点隐藏，不扣分）" }
-    else { $reasons += "回程 $premiumName 命中 $ReturnHits/3" }
-    $reasons += "UDP 速率（上行 $(FmtVal $script:UdpUpMbps ' Mbps')、下行 $(FmtVal $script:UdpDownMbps ' Mbps')）· UDP丢包率（上行$(FmtVal $udpUpLoss '%') 下行$(FmtVal $udpDownLoss '%')）$(if ($null -eq $udpUpLoss -or $null -eq $udpDownLoss) { '（未测到，不计分）' })"
-    $reasons += "TCP 传输速率（上行 $(FmtVal $tcpUpMbps ' Mbps')、下行 $(FmtVal $tcpDownMbps ' Mbps')）· TCP重传 上行$(FmtVal $tcpUpRe '%')/下行$(FmtVal $tcpDownRe '%')（TCP丢包看重传）$(if ($null -eq $tcpUpMbps -or $null -eq $tcpDownMbps) { '（未测到，不计分）' })"
+    if (-not $routeKnown) { $notes += "去程未测到" }
+    if ($null -eq $udpUpLoss -or $null -eq $udpDownLoss) { $notes += "UDP未测到" }
+    if ($null -eq $tcpUpMbps -or $null -eq $tcpDownMbps) { $notes += "TCP未测到" }
 } else {
-if ($premium) { $score += 2; $reasons += "去程进 $premiumName（+2分）" } else { $reasons += "去程未见 $premiumName（0分，扣2分）" }
-if ($ReturnHits -ge 0) {
-    if ($ReturnHits -ge 2) { $score += 2; $reasons += "回程 $premiumName 命中 $ReturnHits/3（+2分）" }
-    elseif ($ReturnHits -ge 1) { $score += 1; $reasons += "回程 $premiumName 命中仅 $ReturnHits/3（混合池抽签）（+1分，扣1分）" }
-    else { $reasons += "回程 0/3 未进 $premiumName（0分，扣2分）" }
-} else { $reasons += "回程未测到（跳点隐藏，不扣分）" }
-if ($null -ne $worstUdp) {
-    if ($worstUdp -le 1) { $score += 3; $reasons += "UDP 速率（上行 $(FmtVal $script:UdpUpMbps ' Mbps')、下行 $(FmtVal $script:UdpDownMbps ' Mbps')）· UDP丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）（+3分）" }
-    elseif ($worstUdp -le 5) { $score += 1; $reasons += "UDP 速率（上行 $(FmtVal $script:UdpUpMbps ' Mbps')、下行 $(FmtVal $script:UdpDownMbps ' Mbps')）· UDP丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）（+1分，扣2分）" }
-    else { $reasons += "UDP 速率（上行 $(FmtVal $script:UdpUpMbps ' Mbps')、下行 $(FmtVal $script:UdpDownMbps ' Mbps')）· UDP丢包率（实测上行$udpUpLoss% 下行$udpDownLoss%）（0分，扣3分）" }
-}
-if ($null -ne $tcpUpMbps -and $null -ne $tcpDownMbps) {
+    if ($premium) { $score += 2 } else { $deducts += "去程未见$premiumName扣2" }
+    if ($ReturnHits -ge 2) { $score += 2 }
+    elseif ($ReturnHits -eq 1) { $score += 1; $deducts += "回程命中仅1/3扣1" }
+    elseif ($ReturnHits -eq 0) { $deducts += "回程0/3扣2" }
+    else { $notes += "回程未测到，不扣分" }
+    if ($worstUdp -le 1) { $score += 3 }
+    elseif ($worstUdp -le 5) { $score += 1; $deducts += "UDP丢包$worstUdp%扣2" }
+    else { $deducts += "UDP丢包$worstUdp%扣3" }
     $reOk = (($null -eq $tcpUpRe -or $tcpUpRe -le 1) -and ($null -eq $tcpDownRe -or $tcpDownRe -le 1))
     $reBad = (($null -ne $tcpUpRe -and $tcpUpRe -gt 5) -or ($null -ne $tcpDownRe -and $tcpDownRe -gt 5))
-    $tcpReText = "TCP重传 上行$(FmtVal $tcpUpRe '%')/下行$(FmtVal $tcpDownRe '%')（限速10M，TCP丢包看重传，越小越好，速率接近10M说明跑得满）"
-    if ($reOk -and $tcpUpMbps -ge 8 -and $tcpDownMbps -ge 8) {
-        $score += 2; $reasons += "TCP 传输速率（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）· $tcpReText（+2分）"
-    } elseif (-not $reBad -and $tcpUpMbps -ge 5 -and $tcpDownMbps -ge 5) {
-        $reWhy = if (-not $reOk) { "，TCP重传超过1%扣1分" } else { "，TCP速率未到8Mbps扣1分" }
-        $score += 1; $reasons += "TCP 传输速率（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）· $tcpReText$reWhy（+1分，扣1分）"
+    if ($reOk -and $tcpUpMbps -ge 8 -and $tcpDownMbps -ge 8) { $score += 2 }
+    elseif (-not $reBad -and $tcpUpMbps -ge 5 -and $tcpDownMbps -ge 5) {
+        $score += 1
+        if (-not $reOk) { $deducts += "TCP重传超1%扣1" } else { $deducts += "TCP速率未到8M扣1" }
     } else {
-        $reWhy = if ($reBad) { "，TCP重传超过5%扣光" } else { "，TCP速率低于5Mbps扣光" }
-        $reasons += "TCP 传输速率（上行 $tcpUpMbps Mbps、下行 $tcpDownMbps Mbps）· $tcpReText$reWhy（0分，扣2分）"
+        if ($reBad) { $deducts += "TCP重传超5%扣2" } else { $deducts += "TCP速率低于5M扣2" }
     }
-}
 }
 $hour = (Get-Date).Hour
 $evening = ($hour -ge 19 -and $hour -lt 23)
@@ -572,24 +568,18 @@ $rateLo = [math]::Round(100 - $dedHi / 14.4, 2)
 if ($rateLo -lt 0) { $rateLo = 0 }
 # 时段感知：非晚高峰保留适合结论，标注待晚高峰复测
 $verdictShow = $verdict
-if (-not $evening -and $verdict -eq "适合") { $verdictShow = "适合（非晚高峰，待复测）" }
+if (-not $evening -and $verdict -eq "适合") { $verdictShow = "适合" }
 
 Say "================================================"
 if ($incomplete) {
-    SaySeg @(@("脚本评分：","White"),@("未测完，不评分","Red"),@("（$periodName）","White"))
-    Say "未测完：确认VPS端在运行、安全组放行TCP+UDP $Port（来源 0.0.0.0/0）后重测。"
+    SaySeg @(@("评分 ","White"),@("未测完，不评分","Red"),@("（$periodName）","White"))
+    if ($notes) { Say ("未测到：" + ($notes -join " · ")) }
+    Say "确认VPS端在运行、安全组放行TCP+UDP $Port后重测。"
 } else {
-    SaySeg @(@("脚本评分：","White"),@("$verdictShow $score/9",(GoodColor $score 7 4)),@("（$periodName）                 预计在线率约 ","White"),@("$rateLo-$rateHi",(GoodColor $rateLo 97.5 95)),@("（估算值）","White"))
-    if (-not $evening) { Say "非晚高峰，估算偏乐观，晚高峰必复测。" }
-}
-foreach ($r in $reasons) {
-    if ($r -match '^(.*)（(\+\d+分|0分)(?:，(扣\d+分))?）$') {
-        $segs = @(,@("· $($Matches[1])（","White"))
-        $segs += ,@($Matches[2], $(if ($Matches[2] -eq "0分") { "Red" } else { "Green" }))
-        if ($Matches[3]) { $segs += ,@("，","White"); $segs += ,@($Matches[3], $(if ($Matches[2] -eq "0分") { "Red" } else { "Yellow" })) }
-        $segs += ,@("）","White")
-        SaySeg $segs
-    } else { Say "· $r" }
+    $rateLo1 = [math]::Round($rateLo,1); $rateHi1 = [math]::Round($rateHi,1)
+    SaySeg @(@("评分 ","White"),@("$score/9 $verdictShow",(GoodColor $score 7 4)),@("，预计在线率$rateLo1-$rateHi1（估算","White"),@$(if ($evening) { "）" } else { "，晚高峰复测）" }),"White"))
+    if ($deducts) { Say ("扣分：" + ($deducts -join " · ")) } else { Say "扣分：无" }
+    if ($notes) { Say ($notes -join " · ") }
 }
 Say "================================================"
 } finally {
